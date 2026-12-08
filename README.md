@@ -30,9 +30,47 @@ Backends supply the bytes: `tui-backend-terminal` (headless, on any `terminal-pr
 - The renderer's output is fed through `terminal-backend-lisp`, and the emulator's screen must equal the canvas, cell for cell.
 - Every byte sequence the emulator's `encode-key` / `encode-mouse` / `encode-paste` / `encode-focus` produce must decode back to the same event, fed whole and fed byte by byte.
 
-## Widgets (`tui-protocol/widgets`, H1b contract: stubs + tests, not implemented yet)
+## Widgets (`tui-protocol/widgets`)
 
-Composable widgets for a coding-agent CLI. Each widget is its own model: `widget-update (w message) → (values w command event)` and `widget-view (w canvas)`. The widgets are `text-input` (multi-line, history, paste, wide characters, a completion hook for `@` mentions), `viewport` (wrap, paging, follow-tail), `select-list`, `confirm-dialog` (permission prompts), `spinner` and `status-line`, plus styled `text-run`s. `make-widget-program` runs one widget as a program. The locked contract is in the brief's "H1b — widgets, locked" section.
+Composable widgets for a coding-agent CLI. Each widget is its own model: `widget-update (w message) → (values w command event)` and `widget-view (w canvas)`. The widgets are `text-input` (multi-line, history, paste, wide characters, a completion hook for `@` mentions), `viewport` (wrap, paging, follow-tail), `select-list`, `confirm-dialog` (permission prompts), `spinner`, `status-line`, `progress-bar` / `progress-group` and `table`, plus styled `text-run`s. `make-widget-program` runs one widget as a program. The locked contract is in the brief's "H1b — widgets, locked" section.
+
+### Progress (tqdm's format)
+
+```lisp
+(stack-tui-widgets:do-progress (file files :description "copy")
+  (copy file))
+;; copy:  42%|████▏     | 42/100 [00:03<00:04, 12.50it/s]
+
+(stack-tui-widgets:with-progress (p :total nil :unit "B" :unit-scale t :unit-divisor 1024)
+  (loop for chunk = (read-chunk) while chunk
+        do (stack-tui-widgets:progress-update p (length chunk))))
+```
+
+- `format-meter` is tqdm's `format_meter`: rate, ETA, n/total, unknown total, SI units, ASCII or Unicode bars, a fixed `:ncols`.
+- On a TTY (`interactive-stream-p`, or `:tty t`) the line is rewritten with `\r`; `:position n` stacks bars. Other streams get plain lines, at most one a second.
+- Rate is tqdm's smoothed EMA (`:smoothing 0.3`). `:clock` takes a fake clock for tests.
+- Widgets: `progress-bar` (one row at the canvas width, `:bar-style`, `:interval` redraw ticks) and `progress-group` (one row per bar). A worker sends `make-progress-message`.
+
+### Table (rich.table layout)
+
+```lisp
+(stack-tui-widgets:print-table
+ (stack-tui-widgets:make-table :columns '("Name" ("Age" :justify :right))
+                               :rows '(("Alice" 30) ("Bob" 4)) :box :rounded))
+;; ╭───────┬─────╮
+;; │ Name  │ Age │
+;; ├───────┼─────┤
+;; │ Alice │  30 │
+;; │ Bob   │   4 │
+;; ╰───────┴─────╯
+```
+
+- Same column widths, word wrap and overflow (`:ellipsis` / `:fold` / `:crop`) as rich at a given width; wide characters count two cells.
+- All 19 rich box styles (`table-box-names`), `:show-header`, `:show-edge`, `:show-lines`, `:padding`, `:pad-edge`, `:collapse-padding`, `:expand`, `:title`, `:caption`; per column `:width`, `:min-width`, `:max-width`, `:no-wrap`.
+- `table` is also a widget: header and border styles, Up / Down / Page keys scroll.
+- Not covered: column ratios, footers, row styles, markup in cells.
+
+**Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 300 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 56 table layouts, all equal.
 
 ## License
 

@@ -1,5 +1,5 @@
 (defsystem "tui-protocol"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "CLOS terminal user interface protocol for cl-stack: init/update/view over a canvas of terminal-protocol cells, diff renderer, input decoder"
   :author "egao1980"
   :license "MIT"
@@ -29,8 +29,8 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "tui-protocol/widgets"
-  :version "0.2.0"
-  :description "Widgets for tui-protocol programs: multi-line text input, scrolling viewport, select list, confirm dialog, spinner, status line, styled text runs"
+  :version "0.3.0"
+  :description "Widgets for tui-protocol programs: multi-line text input, scrolling viewport, select list, confirm dialog, spinner, status line, styled text runs, progress bars (tqdm format), tables (rich.table layout)"
   :author "egao1980"
   :license "MIT"
   :depends-on ("tui-protocol" "terminal-protocol" "bordeaux-threads")
@@ -42,7 +42,9 @@
                (:file "text-input")
                (:file "viewport")
                (:file "choices")
-               (:file "indicators"))
+               (:file "indicators")
+               (:file "progress")
+               (:file "table"))
   :in-order-to ((test-op (test-op "tui-protocol/widgets/tests"))))
 
 (defsystem "tui-protocol/widgets/tests"
@@ -55,7 +57,13 @@
                (:file "text-input-test")
                (:file "viewport-test")
                (:file "choices-test")
-               (:file "indicators-test"))
+               (:file "indicators-test")
+               (:module "fixtures"
+                :components ((:static-file "tqdm-meter.sexp")
+                             (:static-file "rich-table.sexp")
+                             (:static-file "gen_parity.py")))
+               (:file "progress-test")
+               (:file "table-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

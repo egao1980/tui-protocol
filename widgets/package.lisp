@@ -44,4 +44,30 @@
    #:spinner #:spinner-frames #:spinner-frame #:spinner-interval #:spinner-label
    #:spinner-active-p #:spinner-start #:spinner-stop #:+braille-frames+
    ;; status-line
-   #:status-line #:status-line-left #:status-line-right #:status-line-style))
+   #:status-line #:status-line-left #:status-line-right #:status-line-style
+   ;; progress (tqdm format)
+   #:format-meter #:format-interval #:format-sizeof
+   #:+progress-ascii+ #:+progress-unicode+
+   #:progress #:progress-n #:progress-total #:progress-description #:progress-unit
+   #:progress-unit-scale #:progress-unit-divisor #:progress-ascii #:progress-postfix
+   #:progress-smoothing #:progress-clock #:progress-initial
+   #:progress-elapsed #:progress-rate #:progress-finished-p #:progress-line
+   #:progress-update
+   #:stream-progress #:make-progress #:progress-stream #:progress-tty-p #:progress-ncols
+   #:progress-position #:progress-leave-p #:progress-disabled-p #:progress-closed-p
+   #:progress-refresh #:progress-close #:with-progress #:do-progress
+   #:progress-message #:make-progress-message #:progress-message-p
+   #:progress-message-bar #:progress-message-advance #:progress-message-n
+   #:progress-message-total #:progress-message-description
+   #:progress-bar #:progress-bar-style #:progress-bar-bar-style #:progress-bar-interval
+   #:progress-group #:progress-group-bars #:progress-group-interval #:progress-group-add
+   ;; table (rich.table layout)
+   #:table #:make-table #:table-columns #:table-rows #:table-row-count
+   #:table-box #:table-box-names #:table-show-header-p #:table-show-edge-p
+   #:table-show-lines-p #:table-padding #:table-pad-edge-p #:table-collapse-padding-p
+   #:table-expand-p #:table-title #:table-caption #:table-header-style
+   #:table-border-style #:table-title-style #:table-offset
+   #:table-column #:make-table-column #:table-column-p #:table-column-header
+   #:table-column-justify #:table-column-no-wrap #:table-column-overflow
+   #:table-column-width #:table-column-min-width #:table-column-max-width
+   #:table-add-column #:table-add-row #:table-render #:table-lines #:print-table))
