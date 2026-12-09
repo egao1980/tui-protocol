@@ -1,7 +1,7 @@
 (defsystem "tui-protocol"
   :version "0.3.0"
   :description "CLOS terminal user interface protocol for cl-stack: init/update/view over a canvas of terminal-protocol cells, diff renderer, input decoder"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("terminal-protocol" "bordeaux-threads")
   :serial t
@@ -31,7 +31,7 @@
 (defsystem "tui-protocol/widgets"
   :version "0.3.0"
   :description "Widgets for tui-protocol programs: multi-line text input, scrolling viewport, select list, confirm dialog, spinner, status line, styled text runs, progress bars (tqdm format), tables (rich.table layout)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("tui-protocol" "terminal-protocol" "bordeaux-threads")
   :serial t
