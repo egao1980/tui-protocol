@@ -70,7 +70,7 @@
                  (setf style s))
                (let ((l (tp:style-hyperlink s)))
                  (unless (equal l link)
-                   (emit (format nil "~C]8;;~A~C\\" #\Esc (or l "") #\Esc))
+                   (emit (format nil "~C]8;;~A~C\\" #\Esc (%clean-text (or l "")) #\Esc))
                    (setf link l)))))
       (when synchronized (emit (format nil "~C[?2026h" #\Esc)))
       (emit (format nil "~C[?25l" #\Esc))
@@ -108,7 +108,7 @@
                          (t
                           (move x y)
                           (set-style (tp:cell-style cell))
-                          (emit (tp:cell-text cell))
+                          (emit (%clean-text (tp:cell-text cell)))
                           (incf px (if (eq (tp:cell-width cell) :wide) 2 1))
                           ;; Pending wrap at the last column: force an explicit move next.
                           (when (>= px cols) (setf px -1))

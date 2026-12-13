@@ -1,13 +1,17 @@
 (defsystem "tui-protocol"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "CLOS terminal user interface protocol for cl-stack: init/update/view over a canvas of terminal-protocol cells, diff renderer, input decoder"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("terminal-protocol" "bordeaux-threads")
+  :depends-on ("terminal-protocol" "bordeaux-threads"
+               (:version "policy-protocol" "0.6.0")
+               (:version "logic-protocol" "0.8.0")
+               (:version "logic-backend-datalog" "0.8.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
                (:file "conditions")
+               (:file "controls")
                (:file "canvas")
                (:file "render")
                (:file "messages")
@@ -29,7 +33,7 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "tui-protocol/widgets"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "Widgets for tui-protocol programs: multi-line text input, scrolling viewport, select list, confirm dialog, spinner, status line, styled text runs, progress bars (tqdm format), tables (rich.table layout)"
   :author "Nikolai Matiushev"
   :license "MIT"
