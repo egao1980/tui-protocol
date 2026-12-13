@@ -20,6 +20,7 @@ Full-screen terminal programs for [cl-stack](https://github.com/egao1980/cl-stac
 | Piece | What it does |
 |-------|--------------|
 | Canvas | `draw-text` handles wide characters, combining marks and clipping. Also `fill-rect`, `draw-box`, and `sub-canvas` (a clipped view). |
+| Control characters | Never reach the terminal. A tab erases up to the next tab stop (`make-canvas … :tab-width`, default 8). Every other C0 control, DEL and C1 control (ESC, CR, BS, NEL, CSI, …) shows as U+FFFD (`+control-replacement+`), so text can't inject escape sequences. The class → action table is the policy-protocol policy `*control-char-policy*`; `control-char-action`, `control-class-decision` explain it. |
 | `render-diff` / `render-full` | Canvas → VT bytes: only changed cells, minimal SGR and cursor moves, ECH for blank runs, OSC 8 links, optional DEC 2026 synchronized output |
 | `decode-input` | Terminal bytes → `key-message` / `mouse-message` / `paste-message` / `focus-message`. Covers legacy and xterm-modified keys, SS3, CSI-u, `modifyOtherKeys`, SGR and X10 mouse, and bracketed paste. Partial sequences are held across reads; `flush-input` releases a lone ESC. |
 | `run-tui` | The loop: draw, read, decode, update. Commands are `:quit`, `(tick s)`, `(task fn)` (runs off-thread, and its result comes back as a message) and `(batch …)`. `tui-send` works from any thread. The terminal is restored even when `tui-update` signals. |
@@ -71,6 +72,14 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 - Not covered: column ratios, footers, row styles, markup in cells.
 
 **Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 300 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 56 table layouts, all equal.
+
+## Changes
+
+### 0.4.0
+
+- Control characters in drawn text (#4): a tab expands to the next tab stop; C0, DEL and C1 show as U+FFFD. Applies in `draw-text`, `fill-rect`, `(setf canvas-cell)`, and again in the renderer (cell text, OSC 8 targets). Screen and canvas now agree for `\t`, `\e[31m`, `\r`, `\b`, U+0085, DEL.
+- New: `canvas-tab-width`, `make-canvas … :tab-width`, `+control-replacement+`, `*control-char-policy*`, `control-char-class`, `control-char-action`, `control-class-decision`.
+- Depends on policy-protocol 0.6.0, logic-protocol 0.8.0, logic-backend-datalog 0.8.0.
 
 ## License
 

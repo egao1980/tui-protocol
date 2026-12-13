@@ -9,6 +9,12 @@
    #:canvas #:make-canvas #:canvas-cols #:canvas-rows #:canvas-cell
    #:sub-canvas #:clear-canvas #:draw-text #:fill-rect #:draw-box
    #:canvas-lines
+   #:canvas-tab-width
+   #:+control-replacement+
+   #:*control-char-policy*
+   #:control-char-class
+   #:control-char-action
+   #:control-class-decision
    ;; rendering
    #:render-diff #:render-full
    ;; messages

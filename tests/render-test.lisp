@@ -55,3 +55,66 @@
          (bytes (map 'string #'code-char (tui:render-full c :synchronized t :cursor '(2 . 0)))))
     (ok (search (format nil "~C[?2026h" #\Esc) bytes))
     (ok (search (format nil "~C[1;3H~C[?25h" #\Esc #\Esc) bytes))))
+
+;;; Control characters in text: the emulator's screen equals the canvas, and
+;;; no byte of the text reaches the terminal as a control.
+
+(defun bytes-contain-p (bytes &rest seq)
+  (search (coerce seq '(vector (unsigned-byte 8))) bytes))
+
+(defun text-controls-in-output (bytes)
+  "Control bytes in BYTES that are not the ESC opening one of the renderer's
+ own sequences (CSI or OSC 8), plus any UTF-8 encoded C1 control."
+  (loop for i below (length bytes)
+        for b = (aref bytes i)
+        when (or (and (= b 27)
+                      (not (and (< (1+ i) (length bytes))
+                                (member (aref bytes (1+ i)) '(91 93 92))))) ; [ ] \
+                 (and (< b 32) (/= b 27))
+                 (= b #x7f)
+                 (and (= b #xc2) (< (1+ i) (length bytes))
+                      (<= #x80 (aref bytes (1+ i)) #x9f)))
+          collect i))
+
+(deftest hostile-text-renders-as-drawn
+  (with-emulator (term 40 2)
+    (let ((c (tui:make-canvas 40 2)))
+      (tui:draw-text c 0 0 (hostile))
+      (tui:draw-text c 0 1 "next")
+      (let ((bytes (tui:render-full c)))
+        (ng (text-controls-in-output bytes))
+        (ng (bytes-contain-p bytes 27 91 51 49 109))  ; ESC [ 3 1 m
+        (ng (bytes-contain-p bytes #xc2 #x9b))        ; CSI
+        (tp:terminal-feed term bytes))
+      (ok (equal (getf (tp:terminal-snapshot term) :lines) (tui:canvas-lines c)))
+      (ok (screen-matches-canvas-p term c)))))
+
+(deftest tab-row-then-blank-frame-leaves-no-stale-cells
+  ;; The repro from tui-protocol#4: a tab row, then a blank frame by diff.
+  (with-emulator (term 100 1)
+    (let ((a (tui:make-canvas 100 1))
+          (b (tui:make-canvas 100 1)))
+      (tui:draw-text a 0 0 (str "    15" #\Tab "(error \"boom\")"))
+      (tp:terminal-feed term (tui:render-full a))
+      (ok (screen-matches-canvas-p term a))
+      (tp:terminal-feed term (tui:render-diff a b))
+      (ok (equal (getf (tp:terminal-snapshot term) :lines) '("")))
+      (ok (screen-matches-canvas-p term b)))))
+
+(deftest-parametrize each-control-renders-as-drawn
+    ((code) 8 9 13 27 #x7f #x85 #x9b)
+  (with-emulator (term 12 1)
+    (let ((c (tui:make-canvas 12 1)))
+      (tui:draw-text c 0 0 (str "ab" code "cd"))
+      (let ((bytes (tui:render-full c)))
+        (ng (text-controls-in-output bytes))
+        (tp:terminal-feed term bytes))
+      (ok (screen-matches-canvas-p term c)))))
+
+(deftest hyperlink-controls-are-not-emitted
+  (let* ((c (tui:make-canvas 4 1))
+         (evil (str "https://x.test/" #\Esc "\\" #\Esc "[2J" #x07)))
+    (tui:draw-text c 0 0 "ok" :style (tp:make-style :hyperlink evil))
+    (let ((bytes (tui:render-diff (tui:make-canvas 4 1) c)))   ; a diff sends no ESC [2J of its own
+      (ng (text-controls-in-output bytes))
+      (ng (bytes-contain-p bytes 27 91 50 74)))))   ; ESC [ 2 J
