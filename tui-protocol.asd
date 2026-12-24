@@ -20,7 +20,7 @@
   :in-order-to ((test-op (test-op "tui-protocol/tests" "tui-protocol/widgets/tests"))))
 
 (defsystem "tui-protocol/tests"
-  :depends-on ("tui-protocol" "terminal-backend-lisp" "rove")
+  :depends-on ("tui-protocol" "terminal-backend-lisp" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -52,7 +52,7 @@
   :in-order-to ((test-op (test-op "tui-protocol/widgets/tests"))))
 
 (defsystem "tui-protocol/widgets/tests"
-  :depends-on ("tui-protocol/widgets" "tui-backend-terminal" "terminal-backend-lisp" "rove")
+  :depends-on ("tui-protocol/widgets" "tui-backend-terminal" "terminal-backend-lisp" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests/widgets"
   :serial t
   :components ((:file "package")
