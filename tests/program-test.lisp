@@ -265,3 +265,20 @@
         (let ((backend (make-instance 'counting-backend :term term :input (list "a"))))
           (ok (equal '(:a) (handler-bind ((simple-error #'continue)) (run backend))))
           (ok (equal '(2 2) (list (starts backend) (stops backend)))))))))
+
+(defclass write-counting-backend (scripted-backend)
+  ((writes :initform 0 :accessor writes)))
+
+(defmethod tui:backend-write :after ((b write-counting-backend) octets)
+  (declare (ignore octets))
+  (incf (writes b)))
+
+(deftest an-idle-program-writes-nothing
+  (with-emulator (term 20 3)
+    (flet ((writes-of (&rest input)
+             (let ((backend (make-instance 'write-counting-backend :term term :input input)))
+               (tui:run-tui (make-instance 'counter) :backend backend :alt-screen nil)
+               (writes backend))))
+      (ok (= 3 (writes-of)) "the modes, the first frame, the modes back")
+      (ok (= 3 (apply #'writes-of (make-list 20 :initial-element ""))) "reads that time out")
+      (ok (= 5 (writes-of "" "+" "" "+" "")) "a frame for each message"))))

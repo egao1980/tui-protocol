@@ -261,9 +261,10 @@ sent), two lists of messages."
         (tui-end program model reason))))
 
 (defun run-tui (program &key (backend *tui-backend*) (alt-screen t) mouse (synchronized t))
-  "Run PROGRAM on BACKEND until a command returns :QUIT or input ends.
-However the loop exits, the terminal is restored and TUI-END is called.
-→ the final model."
+  "Run PROGRAM on BACKEND until a command returns :QUIT or input ends. A frame is
+drawn at the start and after messages were handled: a model that changes on its
+own needs a TICK, or a TUI-SEND from the thread that changes it. However the loop
+exits, the terminal is restored and TUI-END is called. → the final model."
   (unless backend (error 'tui-backend-error :cause "*TUI-BACKEND* is NIL"))
   (let* ((run (%make-tui-run :program program :backend backend
                              :alt-screen alt-screen :mouse mouse))
@@ -277,9 +278,12 @@ However the loop exits, the terminal is restored and TUI-END is called.
              (setf (tui-run-model run) model)
              (%run-command run command))
            (loop
-             (loop while (tui-run-inbox run)
-                   do (%handle-message run (pop (tui-run-inbox run))))
-             (%draw run synchronized)
+             (let ((news (tui-run-inbox run)))
+               (loop while (tui-run-inbox run)
+                     do (%handle-message run (pop (tui-run-inbox run))))
+               ;; no screen: the first frame, or the terminal was away or resized
+               (when (or news (null (tui-run-screen run)))
+                 (%draw run synchronized)))
              (when (tui-run-quit run)
                (setf reason (tui-run-quit run))
                (return (tui-run-model run)))
