@@ -42,6 +42,16 @@ back as a message."
   (check-type function function)
   (list :task function))
 
+(defun suspend (function)
+  "Command: give the terminal back, call FUNCTION on the loop's thread, take the
+terminal again and draw the whole screen. For a child that needs the terminal
+(an editor, a pager, a shell). A non-NIL value comes back as a message before
+that frame; a RESIZE-MESSAGE comes first when the size changed meanwhile.
+Ticks and sent messages wait. An error in FUNCTION leaves the loop with the
+terminal given back; the restart CONTINUE goes on without a message."
+  (check-type function function)
+  (list :suspend function))
+
 (defun batch (&rest commands)
   (cons :batch (remove nil commands)))
 
@@ -96,9 +106,11 @@ waits for the read's timeout (at most 50 ms).")
 
 (defstruct (tui-run (:constructor %make-tui-run))
   program backend alt-screen mouse
+  (held nil)                            ; true while the backend has the terminal
   (model nil) (screen nil) (cols 80) (rows 24)
   (decoder (make-input-decoder))
   (input-time 0)                        ; internal real time of the last input
+  (inbox '())                           ; messages being handled; the loop's thread only
   (queue '()) (lock (bt2:make-lock :name "tui-queue"))
   (timers '())                          ; (due-internal-time . seconds)
   (quit nil))                           ; why the loop ends: NIL, :QUIT or :INPUT-END
@@ -126,6 +138,7 @@ waits for the read's timeout (at most 50 ms).")
                               (let ((result (let ((*tui* run)) (funcall function))))
                                 (when result (tui-send result run))))
                             :name "tui-task")))
+        ((eq (first command) :suspend) (%suspend run (second command)))
         ((eq (first command) :batch)
          (dolist (c (rest command)) (%run-command run c)))
         (t (error 'type-error :datum command :expected-type 'tui-command))))
@@ -156,19 +169,36 @@ and a held ESC becomes the Escape key after it.")
 (defun %take-terminal (run)
   (let ((alt-screen (tui-run-alt-screen run)) (mouse (tui-run-mouse run))
         (backend (tui-run-backend run)))
+    (setf (tui-run-held run) t)
     (multiple-value-bind (cols rows) (backend-start backend :alt-screen alt-screen :mouse mouse)
-      (setf (tui-run-cols run) cols (tui-run-rows run) rows (tui-run-screen run) nil))
+      (setf (tui-run-cols run) cols (tui-run-rows run) rows
+            (tui-run-screen run) nil (tui-run-decoder run) (make-input-decoder)))
     (backend-write backend (%utf8-octets (%setup-sequence alt-screen mouse)))))
 
 (defun %give-terminal-back (run)
-  ;; May run while an error unwinds: a failing write must not replace that
-  ;; error, and the backend must still be stopped.
-  (handler-case
-      (backend-write (tui-run-backend run)
-                     (%utf8-octets (%teardown-sequence (tui-run-alt-screen run)
-                                                       (tui-run-mouse run))))
-    (error () nil))
-  (backend-stop (tui-run-backend run)))
+  (when (shiftf (tui-run-held run) nil)
+    ;; May run while an error unwinds: a failing write must not replace that
+    ;; error, and the backend must still be stopped.
+    (handler-case
+        (backend-write (tui-run-backend run)
+                       (%utf8-octets (%teardown-sequence (tui-run-alt-screen run)
+                                                         (tui-run-mouse run))))
+      (error () nil))
+    (backend-stop (tui-run-backend run))))
+
+(defun %suspend (run function)
+  "Run a SUSPEND command."
+  (%give-terminal-back run)
+  (let ((message (with-simple-restart (continue "Go back to the program.")
+                   (funcall function)))
+        (cols (tui-run-cols run)) (rows (tui-run-rows run)))
+    (%take-terminal run)
+    (setf (tui-run-inbox run)
+          (append (tui-run-inbox run)
+                  (unless (and (= cols (tui-run-cols run)) (= rows (tui-run-rows run)))
+                    (list (make-resize-message :cols (tui-run-cols run)
+                                               :rows (tui-run-rows run))))
+                  (when message (list message))))))
 
 (defun %draw (run synchronized)
   (let ((canvas (make-canvas (tui-run-cols run) (tui-run-rows run))))
@@ -231,15 +261,16 @@ However the loop exits, the terminal is restored and TUI-END is called.
              (setf (tui-run-model run) model)
              (%run-command run command))
            (loop
+             (loop while (tui-run-inbox run)
+                   do (multiple-value-bind (model command)
+                          (tui-update program (tui-run-model run) (pop (tui-run-inbox run)))
+                        (setf (tui-run-model run) model)
+                        (%run-command run command)))
              (%draw run synchronized)
              (when (tui-run-quit run)
                (setf reason (tui-run-quit run))
                (return (tui-run-model run)))
-             (dolist (message (%next-messages run))
-               (multiple-value-bind (model command)
-                   (tui-update program (tui-run-model run) message)
-                 (setf (tui-run-model run) model)
-                 (%run-command run command)))))
+             (setf (tui-run-inbox run) (%next-messages run))))
       (unwind-protect (%give-terminal-back run)
         (when begun (%end-program run reason))))))
 

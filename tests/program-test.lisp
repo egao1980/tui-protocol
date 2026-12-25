@@ -175,3 +175,72 @@
                                                                  "[A" (send :stop))))))))
       (testing "the default does nothing"
         (ok (null (tui:backend-wake (make-instance 'tui:tui-backend))))))))
+
+(defclass drawing (listening) ()
+  (:documentation "Draws the number of messages on every row."))
+
+(defmethod tui:tui-view ((p drawing) model canvas)
+  (dotimes (y (tui:canvas-rows canvas))
+    (tui:draw-text canvas 0 y (format nil "row ~D of ~D" (length model) (tui:canvas-cols canvas)))))
+
+(defclass counting-backend (scripted-backend)
+  ((starts :initform 0 :accessor starts) (stops :initform 0 :accessor stops)))
+
+(defmethod tui:backend-start :before ((b counting-backend) &key alt-screen mouse)
+  (declare (ignore alt-screen mouse))
+  (incf (starts b)))
+
+(defmethod tui:backend-stop :before ((b counting-backend)) (incf (stops b)))
+
+(deftest suspend-hands-the-terminal-over
+  (with-emulator (term 20 3)
+    (let* ((backend (make-instance 'scripted-backend :term term :input (list "x")))
+           (during '())
+           (after nil)
+           (child (lambda ()
+                    (setf during (list (stopped backend) (tp:terminal-mode term :bracketed-paste)))
+                    (setf (stopped backend) nil (started backend) nil)
+                    (tp:terminal-feed term (octets (format nil "~C[2J~C[Hchild was here" #\Esc #\Esc)))
+                    :edited))
+           (model (tui:run-tui
+                   (make-instance 'drawing
+                                  :commands (list (tui:suspend child)
+                                                  (tui:suspend (lambda ()
+                                                                 (setf after (started backend))
+                                                                 nil))))
+                   :backend backend :alt-screen nil)))
+      (ok (equal '(t nil) during) "stopped, modes off, while the function runs")
+      (ok after "started again after it")
+      (ok (equal '(:x :edited) model) "its value is a message, NIL is none")
+      (ok (equal '("row 2 of 20" "row 2 of 20" "row 2 of 20")
+                 (mapcar (lambda (line) (string-right-trim " " line))
+                         (getf (tp:terminal-snapshot term) :lines)))
+          "the next frame is drawn in full"))))
+
+(deftest suspend-size-change
+  (with-emulator (term 20 3)
+    (let ((model (tui:run-tui
+                  (make-instance 'listening
+                                 :commands (list (tui:suspend (lambda ()
+                                                                (tp:terminal-resize term 12 2)
+                                                                :back))))
+                  :backend (make-instance 'scripted-backend :term term) :alt-screen nil)))
+      (ok (eq :back (first model)))
+      (ok (tui:resize-message-p (second model)) "the program hears of the new size first")
+      (ok (= 12 (tui:resize-message-cols (second model))))
+      (ok (= 2 (length model)) "once"))))
+
+(deftest suspend-errors
+  (with-emulator (term 20 3)
+    (flet ((run (backend)
+             (tui:run-tui (make-instance 'listening
+                                         :commands (list (tui:suspend (lambda () (error "no editor")))))
+                          :backend backend :alt-screen nil)))
+      (testing "an error leaves the loop with the terminal given back once"
+        (let ((backend (make-instance 'counting-backend :term term)))
+          (ok (signals (run backend) 'simple-error))
+          (ok (equal '(1 1) (list (starts backend) (stops backend))))))
+      (testing "CONTINUE takes the terminal again"
+        (let ((backend (make-instance 'counting-backend :term term :input (list "a"))))
+          (ok (equal '(:a) (handler-bind ((simple-error #'continue)) (run backend))))
+          (ok (equal '(2 2) (list (starts backend) (stops backend)))))))))
