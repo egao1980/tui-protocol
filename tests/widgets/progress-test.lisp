@@ -117,6 +117,16 @@
                  text)
           "\\r before each line, spaces wipe a longer old line, newline on close"))))
 
+(deftest progress-ncols-function
+  (let* ((widths (list 40 30 50))
+         (text (with-output-to-string (out)
+                 (let ((p (w:make-progress :total 2 :stream out :clock (fake-clock)
+                                           :ncols (lambda () (pop widths)))))
+                   (w:progress-refresh p)
+                   (w:progress-refresh p)))))
+    (ok (equal '(40 30 50) (mapcar #'tp:string-width (%lines text)))
+        "asked at each redraw")))
+
 (deftest progress-tty-position-and-erase
   (multiple-value-bind (clock) (fake-clock)
     (let* ((esc (code-char 27))

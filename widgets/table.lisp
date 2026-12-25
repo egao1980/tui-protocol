@@ -50,35 +50,51 @@ head_row, mid, row, foot_row, foot, bottom).")
 (deftype table-justify () '(member :left :center :right))
 (deftype table-overflow () '(member :ellipsis :fold :crop))
 
+(deftype table-vertical () '(member :top :middle :bottom))
+
 (defstruct (table-column (:constructor %make-table-column))
-  (header "" :type string)
+  (header "" :type (or string list))    ; cells: a string or a list of runs
+  (footer "" :type (or string list))
   (justify :left :type table-justify)
+  (vertical :top :type table-vertical)
   (no-wrap nil :type boolean)
   (overflow :ellipsis :type table-overflow)
   (width nil :type (or null (integer 0)))
   (min-width nil :type (or null (integer 0)))
   (max-width nil :type (or null (integer 0)))
+  (ratio nil :type (or null (integer 0)))
   (cells '() :type list))
 
-(defun make-table-column (&key (header "") (justify :left) no-wrap (overflow :ellipsis)
-                               width min-width max-width)
-  "A column. JUSTIFY :LEFT / :CENTER / :RIGHT; OVERFLOW for words wider
-than the column: :ELLIPSIS (cut, ends in \"…\"), :FOLD (split over lines),
-:CROP (cut). NO-WRAP keeps each line whole. WIDTH fixes the content width;
-MIN-WIDTH / MAX-WIDTH bound it."
-  (%make-table-column :header (%cell-text header) :justify justify
+(defun make-table-column (&key (header "") (footer "") (justify :left) (vertical :top) no-wrap
+                            (overflow :ellipsis) width min-width max-width ratio)
+  "A column. HEADER and FOOTER are cells (see MAKE-TABLE). JUSTIFY :LEFT /
+:CENTER / :RIGHT; VERTICAL :TOP / :MIDDLE / :BOTTOM places a body cell in a
+higher row; OVERFLOW for words wider than the column: :ELLIPSIS (cut, ends in
+\"…\"), :FOLD (split over lines), :CROP (cut). NO-WRAP keeps each line whole.
+WIDTH fixes the content width; MIN-WIDTH / MAX-WIDTH bound it. RATIO: in an
+EXPAND table, the column's share of the width the others leave."
+  (%make-table-column :header (%cell header) :footer (%cell footer)
+                      :justify justify :vertical vertical
                       :no-wrap (and no-wrap t) :overflow overflow
-                      :width width :min-width min-width :max-width max-width))
+                      :width width :min-width min-width :max-width max-width :ratio ratio))
 
-(defun %cell-text (x)
+(defun %cell (x)
+  "X as a cell: a string, or a list of runs."
   (cond ((stringp x) x)
         ((null x) "")
-        ((or (text-run-p x) (consp x)) (runs-string x))
+        ((or (text-run-p x) (consp x)) (as-runs x))
         (t (princ-to-string x))))
 
-(defun %no-tabs (text)
-  "TEXT with tabs as spaces, stops every 8 cells from the cell's own start."
-  (if (find #\Tab text) (runs-string (expand-tabs text)) text))
+(defun %cell-text (x)
+  "The text of %CELL X."
+  (let ((cell (%cell x)))
+    (if (stringp cell) cell (runs-string cell))))
+
+(defun %no-tabs (cell)
+  "CELL with tabs as spaces, stops every 8 cells from its own start."
+  (cond ((consp cell) (expand-tabs cell))
+        ((find #\Tab cell) (runs-string (expand-tabs cell)))
+        (t cell)))
 
 (defun %as-column (spec)
   (etypecase spec
@@ -92,6 +108,8 @@ MIN-WIDTH / MAX-WIDTH bound it."
    (box :initarg :box :initform :heavy-head :accessor table-box
         :documentation "A TABLE-BOX-NAMES keyword, or NIL for no lines.")
    (show-header :initarg :show-header :initform t :accessor table-show-header-p)
+   (show-footer :initarg :show-footer :initform nil :accessor table-show-footer-p
+                :documentation "A last row of the columns' footers.")
    (show-edge :initarg :show-edge :initform t :accessor table-show-edge-p)
    (show-lines :initarg :show-lines :initform nil :accessor table-show-lines-p
                :documentation "A rule between body rows.")
@@ -106,6 +124,10 @@ MIN-WIDTH / MAX-WIDTH bound it."
    (caption :initarg :caption :initform nil :accessor table-caption)
    (header-style :initarg :header-style :initform (tp:make-style :bold t)
                  :accessor table-header-style)
+   (footer-style :initarg :footer-style :initform (tp:make-style :bold t)
+                 :accessor table-footer-style)
+   (row-styles :initarg :row-styles :initform '() :accessor table-row-styles
+               :documentation "Styles the body rows take in turn (zebra stripes).")
    (border-style :initarg :border-style :initform tp:+default-style+
                  :accessor table-border-style)
    (title-style :initarg :title-style :initform (tp:make-style :italic t)
@@ -121,16 +143,17 @@ MIN-WIDTH / MAX-WIDTH bound it."
   (dolist (c columns) (table-add-column table c))
   (dolist (r rows) (apply #'table-add-row table r)))
 
-(defun make-table (&rest initargs &key columns rows box show-header show-edge show-lines
-                                       padding pad-edge collapse-padding expand title caption
-                                       header-style border-style title-style focused)
+(defun make-table (&rest initargs &key columns rows box show-header show-footer show-edge
+                                    show-lines padding pad-edge collapse-padding expand title
+                                    caption header-style footer-style row-styles border-style
+                                    title-style focused)
   "A TABLE. COLUMNS: header strings, (header . keys) lists or
 TABLE-COLUMNs (keys as MAKE-TABLE-COLUMN). ROWS: lists of cells (strings,
-runs, or anything PRINC shows). BOX: a TABLE-BOX-NAMES keyword (default
-:HEAVY-HEAD) or NIL."
-  (declare (ignore columns rows box show-header show-edge show-lines padding pad-edge
-                   collapse-padding expand title caption header-style border-style
-                   title-style focused))
+runs, or anything PRINC shows). A run's style is laid over the style of its
+row. BOX: a TABLE-BOX-NAMES keyword (default :HEAVY-HEAD) or NIL."
+  (declare (ignore columns rows box show-header show-footer show-edge show-lines padding
+                   pad-edge collapse-padding expand title caption header-style footer-style
+                   row-styles border-style title-style focused))
   (apply #'make-instance 'table initargs))
 
 (defun table-add-column (table column &rest keys)
@@ -152,7 +175,7 @@ columns. → TABLE."
   (loop for col in (table-columns table)
         for rest = cells then (rest rest)
         do (setf (table-column-cells col)
-                 (append (table-column-cells col) (list (%cell-text (first rest))))))
+                 (append (table-column-cells col) (list (%cell (first rest))))))
   (incf (table-row-count table))
   table)
 
@@ -160,7 +183,7 @@ columns. → TABLE."
   "The body rows, as lists of cell strings."
   (let ((cols (mapcar #'table-column-cells (table-columns table))))
     (loop for i below (table-row-count table)
-          collect (mapcar (lambda (c) (nth i c)) cols))))
+          collect (mapcar (lambda (c) (%cell-text (nth i c))) cols))))
 
 ;;; ------------------------------------------------------------------
 ;;; Text: rich's measuring, wrapping and justifying on plain strings.
@@ -264,36 +287,53 @@ columns. → TABLE."
 
 (defun %rstrip (s) (string-right-trim '(#\Space #\Tab #\Newline #\Return) s))
 
-(defun %wrap-cell (text width justify overflow no-wrap)
-  "TEXT as lines of exactly WIDTH cells (rich Text.wrap + render_lines pad)."
-  (loop for line in (%split-on text #\Newline)
-        nconc (let ((pieces
-                      (if no-wrap
-                          (list line)
-                          (let ((offs (%divide-line line width (eq overflow :fold))))
-                            (loop for (a b) on (cons 0 offs)
-                                  collect (let ((p (subseq line a (or b (length line)))))
-                                            ;; rstrip_end: drop trailing blanks past WIDTH chars
-                                            (if (> (length p) width)
-                                                (let ((ws (- (length p) (length (%rstrip p)))))
-                                                  (subseq p 0 (- (length p)
-                                                                 (min ws (- (length p) width)))))
-                                                p)))))))
-                (loop for p in pieces
-                      collect (let ((p (ecase justify
-                                         (:left (%truncate p width overflow t))
-                                         (:center
-                                          (let* ((q (%truncate (%rstrip p) width overflow))
-                                                 (l (floor (- width (tp:string-width q)) 2))
-                                                 (q (concatenate 'string (%spaces l) q)))
-                                            (concatenate 'string q
-                                                         (%spaces (- width (tp:string-width q))))))
-                                         (:right
-                                          (let ((q (%truncate (%rstrip p) width overflow)))
-                                            (concatenate 'string
-                                                         (%spaces (- width (tp:string-width q)))
-                                                         q))))))
-                                (%set-cell-size (%truncate p width overflow) width))))))
+(defun %styled-line (line lead runs text start end)
+  "LINE as runs. After LEAD blanks it holds TEXT (= RUNS-STRING RUNS) from START,
+not past END, then an ellipsis or padding: the text gets the styles of RUNS, an
+ellipsis the style before it."
+  (let* ((stop (or (mismatch line text :start1 lead :start2 start :end2 end) (length line)))
+         (kept (%slice runs start (+ start (- stop lead))))
+         (cut (and kept (< stop (length line)) (char= #\… (char line stop))))
+         (rest (if cut (1+ stop) stop)))
+    (flet ((plain (from to)
+             (when (< from to) (list (%make-text-run (subseq line from to) tp:+default-style+)))))
+      (append (plain 0 lead)
+              kept
+              (when cut (list (%make-text-run "…" (text-run-style (car (last kept))))))
+              (plain rest (length line))))))
+
+(defun %justify-line (piece width justify overflow)
+  "PIECE padded or cut to WIDTH cells. → (values line leading-blanks)."
+  (multiple-value-bind (line lead)
+      (if (eq justify :left)
+          (values (%truncate piece width overflow t) 0)
+          (let* ((q (%truncate (%rstrip piece) width overflow))
+                 (room (- width (tp:string-width q)))
+                 (lead (if (eq justify :center) (floor room 2) room)))
+            (values (concatenate 'string (%spaces lead) q (%spaces (- room lead))) lead)))
+    (values (%set-cell-size (%truncate line width overflow) width) (max 0 lead))))
+
+(defun %wrap-cell (cell width justify overflow no-wrap)
+  "CELL as lines of exactly WIDTH cells (rich Text.wrap + render_lines pad):
+strings, or lists of runs when CELL has runs."
+  (let ((text (%cell-text cell)))
+    (loop for line in (%split-on text #\Newline)
+          for base = 0 then (+ base previous 1)
+          for previous = (length line)
+          nconc (loop for (a b) on (cons 0 (unless no-wrap
+                                             (%divide-line line width (eq overflow :fold))))
+                      collect (let ((p (subseq line a (or b (length line)))))
+                                ;; rstrip_end: drop trailing blanks past WIDTH chars
+                                (when (and (not no-wrap) (> (length p) width))
+                                  (let ((ws (- (length p) (length (%rstrip p)))))
+                                    (setf p (subseq p 0 (- (length p)
+                                                           (min ws (- (length p) width)))))))
+                                (multiple-value-bind (out lead)
+                                    (%justify-line p width justify overflow)
+                                  (if (stringp cell)
+                                      out
+                                      (%styled-line out lead cell text (+ base a)
+                                                    (+ base a (length p))))))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Layout (rich Table._calculate_column_widths and friends)
@@ -337,14 +377,14 @@ columns. → TABLE."
        (if box (1- n) 0))))
 
 (defun %column-cells (table ci)
-  "(text . padding) for each cell of column CI, header first."
+  "(cell . padding) for each cell of column CI: header, body, footer."
   (let* ((col (nth ci (table-columns table)))
-         (texts (if (table-show-header-p table)
-                    (cons (table-column-header col) (table-column-cells col))
-                    (table-column-cells col))))
-    (loop for (text . more) on texts
+         (cells (append (when (table-show-header-p table) (list (table-column-header col)))
+                        (table-column-cells col)
+                        (when (table-show-footer-p table) (list (table-column-footer col))))))
+    (loop for (cell . more) on cells
           for first = t then nil
-          collect (cons (%no-tabs text) (%cell-padding table ci first (null more))))))
+          collect (cons (%no-tabs cell) (%cell-padding table ci first (null more))))))
 
 (defun %normalize (m)
   (let* ((mn (car m)) (mx (cdr m))
@@ -368,7 +408,7 @@ columns. → TABLE."
         (%measure-get
          (if (< (- max-width extra) 1)
              (cons max-width max-width)
-             (let ((m (%measure-get (%measure-text text) max-width)))
+             (let ((m (%measure-get (%measure-text (%cell-text text)) max-width)))
                (%with-maximum (cons (+ (car m) extra) (+ (cdr m) extra)) max-width)))
          max-width))))
 
@@ -405,12 +445,13 @@ columns. → TABLE."
                             (- v d))
                           v)))))
 
-(defun %ratio-distribute (total ratios)
+(defun %ratio-distribute (total ratios &optional (minimums (mapcar (constantly 0) ratios)))
   (loop with total-ratio = (reduce #'+ ratios)
         with remaining = total
         for r in ratios
+        for minimum in minimums
         collect (let ((d (if (plusp total-ratio)
-                             (max 0 (ceiling (* r remaining) total-ratio))
+                             (max minimum (ceiling (* r remaining) total-ratio))
                              remaining)))
                   (decf total-ratio r)
                   (decf remaining d)
@@ -436,12 +477,32 @@ columns. → TABLE."
                        excess (- total max-width)))))
     widths))
 
+(defun %flexible-widths (table widths max-width)
+  "WIDTHS with the columns that have a RATIO sharing what the others leave."
+  (let* ((columns (table-columns table))
+         (ratios (remove nil (mapcar #'table-column-ratio columns))))
+    (if (notany #'plusp ratios)
+        widths
+        (let ((shares (%ratio-distribute
+                       (- max-width (loop for w in widths for c in columns
+                                          unless (table-column-ratio c) sum w))
+                       ratios
+                       (loop for c in columns for ci from 0
+                             when (table-column-ratio c)
+                               collect (+ (or (table-column-width c) 1)
+                                          (%padding-width table ci))))))
+          (loop for w in widths for c in columns
+                collect (if (table-column-ratio c) (pop shares) w))))))
+
 (defun %column-widths (table max-width)
   "Widths with padding, without borders."
   (let* ((n (length (table-columns table)))
          (widths (loop for ci below n
                        collect (let ((m (cdr (%measure-column table ci max-width))))
                                  (if (zerop m) 1 m))))
+         (widths (if (table-expand-p table)
+                     (%flexible-widths table widths max-width)
+                     widths))
          (total (reduce #'+ widths)))
     (when (> total max-width)
       (setf widths (%collapse-widths
@@ -461,20 +522,61 @@ columns. → TABLE."
       (setf widths (mapcar #'+ widths (%ratio-distribute (- max-width total) widths))))
     widths))
 
-(defun %render-cell (text padding width col)
-  "Lines of exactly WIDTH cells."
+(defun %render-cell (cell padding width col)
+  "Lines of exactly WIDTH cells: strings, or lists of runs when CELL has runs."
   (destructuring-bind (top right bottom left) padding
     (let* ((inner (- width left right))
            (body (if (>= inner 1)
-                     (%wrap-cell text inner (table-column-justify col)
+                     (%wrap-cell cell inner (table-column-justify col)
                                  (table-column-overflow col) (table-column-no-wrap col))
                      (list (%spaces inner))))
            (blank (%spaces width)))
-      (mapcar (lambda (l) (%set-cell-size l width))
-              (append (make-list top :initial-element blank)
-                      (mapcar (lambda (l) (concatenate 'string (%spaces left) l (%spaces right)))
-                              body)
-                      (make-list bottom :initial-element blank))))))
+      (append (make-list top :initial-element blank)
+              (mapcar (lambda (l)
+                        (if (stringp l)
+                            (%set-cell-size (concatenate 'string (%spaces left) l (%spaces right))
+                                            width)
+                            (append (as-runs (%spaces left)) l (as-runs (%spaces right)))))
+                      body)
+              (make-list bottom :initial-element blank)))))
+
+(defun %align-lines (lines height vertical blank)
+  "LINES filled up to HEIGHT with BLANK, placed as VERTICAL says."
+  (let* ((extra (- height (length lines)))
+         (above (ecase vertical (:top 0) (:middle (floor extra 2)) (:bottom extra))))
+    (append (make-list above :initial-element blank)
+            lines
+            (make-list (- extra above) :initial-element blank))))
+
+(defun %over-style (style base)
+  "STYLE laid over BASE: its colours where it has any, the attributes of both."
+  (flet ((color (reader)
+           (let ((c (funcall reader style)))
+             (if (eq c :default) (funcall reader base) c)))
+         (attribute (reader) (or (funcall reader style) (funcall reader base))))
+    (cond ((equalp style tp:+default-style+) base)
+          ((equalp base tp:+default-style+) style)
+          (t (tp:make-style :foreground (color #'tp:style-foreground)
+                            :background (color #'tp:style-background)
+                            :underline-color (color #'tp:style-underline-color)
+                            :bold (attribute #'tp:style-bold)
+                            :faint (attribute #'tp:style-faint)
+                            :italic (attribute #'tp:style-italic)
+                            :blink (attribute #'tp:style-blink)
+                            :inverse (attribute #'tp:style-inverse)
+                            :invisible (attribute #'tp:style-invisible)
+                            :strikethrough (attribute #'tp:style-strikethrough)
+                            :overline (attribute #'tp:style-overline)
+                            :underline (attribute #'tp:style-underline)
+                            :hyperlink (attribute #'tp:style-hyperlink))))))
+
+(defun %line-runs (line style)
+  "LINE (a string or runs) as runs laid over STYLE."
+  (if (stringp line)
+      (when (plusp (length line)) (list (%make-text-run line style)))
+      (loop for run in line
+            collect (%make-text-run (text-run-text run)
+                                    (%over-style (text-run-style run) style)))))
 
 (defun %box-row (box widths row edge)
   "A rule: ROW is the box row (2 head_row, 4 row, 5 foot_row; 3 mid)."
@@ -488,63 +590,93 @@ columns. → TABLE."
     (when edge (write-char (%box-char box row 3) s))))
 
 (defun %annotation (text width)
-  "TEXT wrapped (fold) and centred at WIDTH."
-  (%wrap-cell (%no-tabs (%cell-text text)) (max 1 width) :center :fold nil))
+  "TEXT (a cell) wrapped (fold) and centred at WIDTH."
+  (%wrap-cell (%no-tabs (%cell text)) (max 1 width) :center :fold nil))
+
+(defun %row-lines (table row widths box style verticals brow)
+  "One table row as lists of runs. ROW is its (cell . padding)s; BROW the box row
+of its borders; VERTICALS where each column's cell goes."
+  (let* ((rendered (loop for (cell . pad) in row for w in widths for col in (table-columns table)
+                         collect (%render-cell cell pad w col)))
+         (height (reduce #'max rendered :key #'length))
+         (cells (loop for lines in rendered for w in widths for vertical in verticals
+                      collect (%align-lines lines height vertical (%spaces w))))
+         (border (table-border-style table))
+         (edge (and box (table-show-edge-p table))))
+    (flet ((bar (col)
+             (let ((ch (%box-char box brow col)))
+               ;; a blank divider belongs to the row
+               (%line-runs (string ch) (if (and (= col 2) (char= ch #\Space))
+                                           (%over-style border style)
+                                           border)))))
+      (loop for k below height
+            collect (append (when edge (bar 0))
+                            (loop for (lines . more) on cells
+                                  append (%line-runs (nth k lines) style)
+                                  when (and box more) append (bar 2))
+                            (when edge (bar 3)))))))
 
 (defun table-render (table width)
   "Lay TABLE out at most WIDTH cells wide (rich's rules). → (values lines
-kinds): one string per line, and a keyword per line: :TITLE, :BORDER,
-:HEADER, :ROW or :CAPTION."
+kinds runs): one string per line, a keyword per line (:TITLE, :BORDER,
+:HEADER, :ROW, :FOOTER or :CAPTION), and the lines as lists of styled runs."
   (check-type width (integer 0))
   (let ((lines '()) (kinds '()))
-    (flet ((emit (line kind) (push line lines) (push kind kinds)))
+    (labels ((emit (runs kind)
+               (push runs lines)
+               (push kind kinds))
+             (rule (line) (emit (%line-runs line (table-border-style table)) :border))
+             (annotate (text kind width)
+               (when text
+                 (dolist (l (%annotation text width)) (emit (%line-runs l (table-title-style table)) kind)))))
       (when (table-columns table)
         (let* ((extra (%extra-width table))
                (widths (%column-widths table (- width extra)))
                (table-width (+ (reduce #'+ widths) extra))
                (columns (table-columns table))
                (header (table-show-header-p table))
+               (footer (table-show-footer-p table))
                (edge (table-show-edge-p table))
                (box (let ((b (table-box table)))
                       (if (and b (not header))
                           (or (cdr (assoc b +plain-headed-boxes+)) b)
                           b)))
-               (cells (loop for ci below (length columns) collect (%column-cells table ci)))
-               (nrows (length (first cells))))
-          (when (table-title table)
-            (dolist (l (%annotation (table-title table) table-width)) (emit l :title)))
-          (when (and box edge)
-            (emit (%box-row-top box widths 0) :border))
-          (dotimes (ri nrows)
-            (let* ((first (zerop ri))
-                   (last (= ri (1- nrows)))
-                   (header-row (and first header))
-                   (rendered (loop for w in widths for col in columns for cc in cells
-                                   collect (destructuring-bind (text . pad) (nth ri cc)
-                                             (%render-cell text pad w col))))
-                   (height (reduce #'max rendered :key #'length))
-                   (rendered (loop for r in rendered for w in widths
-                                   collect (let ((fill (make-list (- height (length r))
-                                                                  :initial-element (%spaces w))))
-                                             (if header-row (append fill r) (append r fill)))))
-                   (brow (cond (first 1) (last 6) (t 3))))
-              (dotimes (k height)
-                (emit (with-output-to-string (s)
-                        (when (and box edge) (write-char (%box-char box brow 0) s))
-                        (loop for (r . more) on rendered
-                              do (write-string (nth k r) s)
-                                 (when (and box more) (write-char (%box-char box brow 2) s)))
-                        (when (and box edge) (write-char (%box-char box brow 3) s)))
-                      (if header-row :header :row)))
-              (when (and box header-row)
-                (emit (%box-row box widths 2 edge) :border))
-              (when (and box (table-show-lines-p table) (not last) (not header-row))
-                (emit (%box-row box widths 4 edge) :border))))
-          (when (and box edge)
-            (emit (%box-row-top box widths 7) :border))
-          (when (table-caption table)
-            (dolist (l (%annotation (table-caption table) table-width)) (emit l :caption))))))
-    (values (nreverse lines) (nreverse kinds))))
+               (rows (apply #'mapcar #'list
+                            (loop for ci below (length columns) collect (%column-cells table ci))))
+               (nrows (length rows))
+               (row-styles (table-row-styles table)))
+          (annotate (table-title table) :title table-width)
+          (when (and box edge) (rule (%box-row-top box widths 0)))
+          (loop
+            for row in rows
+            for ri from 0
+            for first = (zerop ri)
+            for last = (= ri (1- nrows))
+            for kind = (cond ((and first header) :header) ((and last footer) :footer) (t :row))
+            for body-index = (if header (1- ri) ri)
+            for style = (ecase kind
+                          (:header (table-header-style table))
+                          (:footer (table-footer-style table))
+                          (:row (if row-styles
+                                    (nth (mod body-index (length row-styles)) row-styles)
+                                    tp:+default-style+)))
+            for verticals = (loop for col in columns
+                                  collect (ecase kind
+                                            (:header :bottom)
+                                            (:footer :top)
+                                            (:row (table-column-vertical col))))
+            do (when (and box last footer) (rule (%box-row box widths 5 edge)))
+               (dolist (line (%row-lines table row widths box style verticals
+                                         (cond (first 1) (last 6) (t 3))))
+                 (emit line kind))
+               (when (and box first header) (rule (%box-row box widths 2 edge)))
+               (when (and box (table-show-lines-p table) (eq kind :row) (not last)
+                          (not (and footer (>= ri (- nrows 2)))))
+                 (rule (%box-row box widths 4 edge))))
+          (when (and box edge) (rule (%box-row-top box widths 7)))
+          (annotate (table-caption table) :caption table-width))))
+    (let ((runs (nreverse lines)))
+      (values (mapcar #'runs-string runs) (nreverse kinds) runs))))
 
 (defun %box-row-top (box widths row)
   "Top (ROW 0) or bottom (ROW 7) edge: corners, line, dividers."
@@ -597,13 +729,6 @@ row of text. TABLE may also be a list of rows (the first is the header).
 (defmethod widget-view ((table table) canvas)
   (let ((cols (tui:canvas-cols canvas)) (rows (tui:canvas-rows canvas)))
     (setf (widget-width table) cols (widget-height table) rows)
-    (multiple-value-bind (lines kinds) (table-render table cols)
-      (loop for line in (nthcdr (table-offset table) lines)
-            for kind in (nthcdr (table-offset table) kinds)
-            for y below rows
-            do (tui:draw-text canvas 0 y line
-                              :style (case kind
-                                       (:header (table-header-style table))
-                                       (:border (table-border-style table))
-                                       ((:title :caption) (table-title-style table))
-                                       (t tp:+default-style+)))))))
+    (loop for line in (nthcdr (table-offset table) (nth-value 2 (table-render table cols)))
+          for y below rows
+          do (draw-runs canvas 0 y line))))

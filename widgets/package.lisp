@@ -70,4 +70,4 @@
    #:table-column #:make-table-column #:table-column-p #:table-column-header
    #:table-column-justify #:table-column-no-wrap #:table-column-overflow
    #:table-column-width #:table-column-min-width #:table-column-max-width
-   #:table-add-column #:table-add-row #:table-render #:table-lines #:print-table #:expand-tabs #:widget-tab-width #:text-input-refresh-completion))
+   #:table-add-column #:table-add-row #:table-render #:table-lines #:print-table #:expand-tabs #:widget-tab-width #:text-input-refresh-completion #:table-show-footer-p #:table-footer-style #:table-row-styles #:table-column-footer #:table-column-ratio #:table-column-vertical))

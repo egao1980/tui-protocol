@@ -8,21 +8,23 @@
 
 (defun table-of (c)
   "The fixture case C as a W:TABLE."
-  (destructuring-bind (&key columns rows box (show-header t) (show-edge t) show-lines
-                            (padding '(0 1)) (pad-edge t) collapse-padding expand title caption
+  (destructuring-bind (&key columns rows box (show-header t) (show-edge t) show-lines show-footer
+                         (padding '(0 1)) (pad-edge t) collapse-padding expand title caption
                        &allow-other-keys) c
     (w:make-table
      :columns (loop for col in columns
                     collect (destructuring-bind (&key header justify no-wrap overflow width
-                                                      min-width max-width) col
+                                                   min-width max-width ratio vertical footer) col
                               (w:make-table-column :header header
                                                    :justify (or (%kw justify) :left)
                                                    :no-wrap no-wrap
                                                    :overflow (or (%kw overflow) :ellipsis)
                                                    :width width :min-width min-width
-                                                   :max-width max-width)))
+                                                   :max-width max-width :ratio ratio
+                                                   :vertical (or (%kw vertical) :top)
+                                                   :footer footer)))
      :rows rows :box (%kw box) :show-header show-header :show-edge show-edge
-     :show-lines show-lines :padding padding :pad-edge pad-edge
+     :show-lines show-lines :show-footer show-footer :padding padding :pad-edge pad-edge
      :collapse-padding collapse-padding :expand expand :title title :caption caption)))
 
 (deftest rich-table-parity
@@ -79,6 +81,65 @@
       (w:table-render (w:make-table :columns '("A") :rows '(("x")) :title "T" :box :square) 20)
     (ok (= (length lines) (length kinds)))
     (ok (equal '(:title :border :header :border :row :border) kinds))))
+
+(deftest table-footer-kinds
+  (let ((table (w:make-table :columns '(("Item" :footer "Total") ("N" :footer 5))
+                             :rows '(("a" 2) ("b" 3)) :box :square :show-footer t)))
+    (multiple-value-bind (lines kinds) (w:table-render table 20)
+      (ok (equal "│ Total │ 5 │" (nth 6 lines)))
+      (ok (equal '(:border :header :border :row :row :border :footer :border) kinds)))
+    (setf (w:table-show-footer-p table) nil)
+    (ok (not (member :footer (nth-value 1 (w:table-render table 20)))))))
+
+(deftest table-styled-cells
+  (let* ((red (tp:make-style :foreground 1))
+         (table (w:make-table
+                 :columns '("A" ("B" :justify :right)) :box :square :show-header nil
+                 :rows (list (list (list (w:text-run "plain ") (w:text-run "red words here" :style red))
+                                   (w:text-run "r" :style red))))))
+    (flet ((red-text (table width)
+             "The red part of each line."
+             (mapcar (lambda (runs)
+                       (format nil "~{~A~}"
+                               (loop for run in runs
+                                     when (equalp red (w:text-run-style run))
+                                       collect (w:text-run-text run))))
+                     (nth-value 2 (w:table-render table width)))))
+      (ok (equal '("plain red words here" "r") (first (w:table-rows table)))
+          "TABLE-ROWS still gives strings")
+      (ok (equal '("" "red words herer" "") (red-text table 40)))
+      (testing "the styles follow the text over wraps and cuts"
+        (ok (equal '("┌───────┬───┐" "│ plain │ r │" "│ red   │   │" "│ words │   │"
+                     "│ here  │   │" "└───────┴───┘")
+                   (w:table-lines table 13)))
+        (ok (equal '("" "r" "red" "words" "here" "")
+                   (mapcar (lambda (s) (string-right-trim " " s)) (red-text table 13))))
+        (setf (w:table-column-no-wrap (first (w:table-columns table))) t)
+        (ok (equal '("" "red words …" "") (red-text table 22)) "the ellipsis too"))
+      (testing "every line's runs have the line's text"
+        (multiple-value-bind (lines kinds runs) (w:table-render table 22)
+          (declare (ignore kinds))
+          (ok (equal lines (mapcar #'w:runs-string runs))))))))
+
+(deftest table-styles
+  (let* ((even (tp:make-style :background 4))
+         (table (w:make-table
+                 :columns '(("A" :footer "z")) :box :square :show-footer t
+                 :rows (list (list "a") (list "b") (list (w:text-run "c" :bold t)))
+                 :row-styles (list tp:+default-style+ even)
+                 :border-style (tp:make-style :faint t)))
+         (canvas (draw table 10 9)))
+    (flet ((bg (x y) (tp:style-background (cell-style canvas x y))))
+      (ok (equal '(:default 4 :default) (list (bg 2 3) (bg 2 4) (bg 2 5)))
+          "row styles take turns")
+      (ok (eql 4 (bg 1 4)) "padding included")
+      (ok (eq :default (bg 0 4)) "the border not"))
+    (ok (tp:style-faint (cell-style canvas 0 4)) "borders of a row in the border style")
+    (ok (tp:style-bold (cell-style canvas 2 7)) "the footer is bold")
+    (setf (w:table-row-styles table) (list even))
+    (let ((style (cell-style (draw table 10 9) 2 5)))
+      (ok (and (tp:style-bold style) (eql 4 (tp:style-background style)))
+          "a cell's own style is laid over its row's"))))
 
 (deftest table-expands-tabs-from-the-cell-start
   (let ((table (w:make-table :columns (list "A" (u "B" #\Tab "C")) :box :square
