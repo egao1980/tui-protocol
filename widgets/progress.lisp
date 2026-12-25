@@ -72,8 +72,130 @@ tqdm.format_sizeof: 1234 → \"1.23k\"."
   "STRING cut to at most WIDTH display cells (tqdm's disp_trim)."
   (subseq string 0 (%fit-end string 0 (length string) width)))
 
+(define-condition meter-format-error (tui:tui-error)
+  ((field :initarg :field :reader meter-format-error-field)
+   (reason :initarg :reason :reader meter-format-error-reason))
+  (:report (lambda (c s)
+             (format s "Bar format field {~A}: ~A" (meter-format-error-field c)
+                     (meter-format-error-reason c))))
+  (:documentation "A :BAR-FORMAT that cannot be used. Restart USE-VALUE: a string
+to show in the field's place."))
+
+(defun %format-field (value spec field)
+  "VALUE (a string, a real or NIL = unknown, shown as \"?\") by a Python format
+spec: [<>][width][.digits][s|d|f]."
+  (let ((pos 0) (end (length spec)))
+    (labels ((bad () (error 'meter-format-error
+                            :field field :reason (format nil "cannot format ~S by ~S" value spec)))
+             (accept (chars)
+               (when (and (< pos end) (find (char spec pos) chars))
+                 (prog1 (char spec pos) (incf pos))))
+             (digits ()
+               (let ((stop (or (position-if-not #'digit-char-p spec :start pos) end)))
+                 (when (< pos stop)
+                   (prog1 (parse-integer spec :start pos :end stop) (setf pos stop))))))
+      (let* ((align (accept "<>"))
+             (width (or (digits) 0))
+             (digits (when (accept ".") (or (digits) (bad))))
+             (type (accept "sdf")))
+        (when (or (< pos end)
+                  (and digits (not (eql type #\f)))
+                  (case type
+                    (#\s (realp value))
+                    (#\d (not (typep value '(or null integer))))
+                    (#\f (stringp value))))
+          (bad))
+        (let* ((text (cond ((null value) "?")
+                           ((stringp value) value)
+                           ((eql type #\f) (%fixed value (or digits 6)))
+                           (t (%number-string value))))
+               (pad (%spaces (- width (length text)))))
+          (if (eql (or align (if (stringp value) #\< #\>)) #\<)
+              (concatenate 'string text pad)
+              (concatenate 'string pad text)))))))
+
+(defun %fill-format (template expand)
+  "TEMPLATE with each {field} or {field:spec} replaced by (EXPAND field spec), a
+string; {{ and }} are braces. A METER-FORMAT-ERROR has the restart USE-VALUE.
+→ (values string start end): where the first {bar} sits, NIL without one."
+  (let ((start nil) (end nil) (pos 0) (n (length template)) (length 0))
+    (values
+     (with-output-to-string (out)
+       (flet ((put (string) (write-string string out) (incf length (length string))))
+         (loop while (< pos n)
+               do (let* ((ch (char template pos))
+                         (brace (find ch "{}")))
+                    (cond ((and brace (< (1+ pos) n) (char= ch (char template (1+ pos))))
+                           (put (string ch))
+                           (incf pos 2))
+                          (brace
+                           (let* ((close (and (char= ch #\{) (position #\} template :start pos)))
+                                  (field (subseq template (1+ pos) (or close n)))
+                                  (colon (position #\: field))
+                                  (name (subseq field 0 colon))
+                                  (text (restart-case
+                                            (if close
+                                                (funcall expand name
+                                                         (if colon (subseq field (1+ colon)) ""))
+                                                (error 'meter-format-error
+                                                       :field field :reason "unbalanced brace"))
+                                          (use-value (string)
+                                            :report "Show another string in its place."
+                                            string))))
+                             (when (and (string= name "bar") (null start))
+                               (setf start length end (+ length (length text))))
+                             (put text)
+                             (setf pos (if close (1+ close) n))))
+                          (t (put (string ch))
+                             (incf pos)))))))
+     start end)))
+
+(defun %bar-field (spec frac free charset)
+  "tqdm's {bar:SPEC}: a width (negative: FREE cells less that many; none: FREE)
+and a charset letter: a = ASCII, u = Unicode, b = blank."
+  (let* ((letter (and (plusp (length spec))
+                      (find (char-downcase (char spec (1- (length spec)))) "aub")))
+         (number (if letter (subseq spec 0 (1- (length spec))) spec))
+         (width (cond ((string= number "") free)
+                      ((ignore-errors (parse-integer number)))
+                      (t (error 'meter-format-error :field (format nil "bar:~A" spec)
+                                                    :reason "the width is not a number")))))
+    (%bar frac (max 0 (if (minusp width) (+ width free) width))
+          (case letter
+            (#\a +progress-ascii+)
+            (#\u +progress-unicode+)
+            (#\b "  ")
+            (t charset)))))
+
+(defun %custom-meter (template fields frac ncols charset)
+  "TEMPLATE filled from FIELDS, an alist (name . value), as tqdm does: a {bar}
+without a width takes what the rest leaves of NCOLS, or 10 cells. → as
+%FILL-FORMAT."
+  (flet ((fill-in (bar)
+           (%fill-format template
+                         (lambda (name spec)
+                           (if (string= name "bar")
+                               (funcall bar spec)
+                               (let ((field (assoc name fields :test #'string=)))
+                                 (unless field
+                                   (error 'meter-format-error
+                                          :field name :reason "no such field"))
+                                 (%format-field (cdr field) spec name)))))))
+    (let ((free (if (and ncols (plusp ncols))
+                    (max 1 (- ncols (tp:string-width (fill-in (constantly "")))))
+                    10)))
+      (fill-in (lambda (spec) (%bar-field spec frac free charset))))))
+
+(defun %without (string part)
+  "STRING without the occurrences of PART."
+  (with-output-to-string (out)
+    (loop for start = 0 then (+ hit (length part))
+          for hit = (search part string :start2 start)
+          do (write-string string out :start start :end hit)
+          while hit)))
+
 (defun format-meter (n total elapsed &key ncols (prefix "") ascii (unit "it") unit-scale
-                                          rate postfix (unit-divisor 1000) (initial 0))
+                                       rate postfix (unit-divisor 1000) (initial 0) bar-format)
   "tqdm's format_meter: \"desc:  42%|████▏     | 42/100 [00:03<00:04, 12.50it/s]\".
 N count done, TOTAL expected (NIL or 0 = unknown: no bar, no ETA), ELAPSED
 seconds. NCOLS: whole width, the bar fills what is left (0 = no bar; NIL =
@@ -81,11 +203,15 @@ a 10-cell bar). ASCII: T for \" 123456789#\", a string for a charset, NIL
 for Unicode blocks. UNIT-SCALE: T for SI prefixes (UNIT-DIVISOR 1024 for
 bytes), a number to multiply N / TOTAL / RATE by. RATE overrides the
 average (N - INITIAL) / ELAPSED. POSTFIX is appended after \", \".
+BAR-FORMAT: tqdm's bar_format, a string with fields such as
+\"{desc}: {percentage:3.0f}%|{bar:20}| {n_fmt}/{total_fmt} {rate_fmt}\" (the
+README lists them); a wrong one signals METER-FORMAT-ERROR.
 → (values string bar-start bar-end): where the bar sits, NIL without one."
   (check-type n real)
   (check-type total (or null real))
   (check-type elapsed real)
   (check-type ncols (or null (integer 0)))
+  (check-type bar-format (or null string))
   (let ((prefix (or prefix ""))
         (si unit-scale))
     (when (and total (or (>= n (+ total 1/2))))
@@ -101,12 +227,16 @@ average (N - INITIAL) / ELAPSED. POSTFIX is appended after \", \".
                      rate))
            (rate (and rate (/= rate 0) rate))
            (inv-rate (and rate (/ 1d0 rate)))
-           (rate-fmt (if (and inv-rate (> inv-rate 1))
-                         (format nil "~As/~A" (if si (format-sizeof inv-rate) (%fixed inv-rate 2 5)) unit)
-                         (format nil "~A~A/s" (cond ((null rate) "?")
-                                                    (si (format-sizeof rate))
-                                                    (t (%fixed rate 2 5)))
-                                 unit)))
+           (rate-noinv-fmt (format nil "~A~A/s" (cond ((null rate) "?")
+                                                      (si (format-sizeof rate))
+                                                      (t (%fixed rate 2 5)))
+                                   unit))
+           (rate-inv-fmt (format nil "~As/~A" (cond ((null inv-rate) "?")
+                                                    (si (format-sizeof inv-rate))
+                                                    (t (%fixed inv-rate 2 5)))
+                                 unit))
+           (slow (and inv-rate (> inv-rate 1)))
+           (rate-fmt (if slow rate-inv-fmt rate-noinv-fmt))
            (n-fmt (if si (format-sizeof n :divisor unit-divisor) (%number-string n)))
            (total-fmt (cond ((null total) "?")
                             (si (format-sizeof total :divisor unit-divisor))
@@ -115,37 +245,59 @@ average (N - INITIAL) / ELAPSED. POSTFIX is appended after \", \".
                         (concatenate 'string ", " postfix)
                         ""))
            (known (and total (/= total 0)))
-           (remaining-str (if rate
-                              (format-interval (if known (/ (- total n) rate) 0))
-                              "?"))
+           (remaining (if (and rate known) (/ (- total n) rate) 0))
+           (remaining-str (if rate (format-interval remaining) "?"))
+           (frac (if known (/ (float n 1d0) (float total 1d0)) 0d0))
            (l-bar (cond ((zerop (length prefix)) "")
                         ((and (>= (length prefix) 2)
                               (string= ": " prefix :start2 (- (length prefix) 2)))
                          prefix)
                         (t (concatenate 'string prefix ": "))))
+           (l-bar (if known
+                      (format nil "~A~A%|" l-bar (%fixed (* frac 100) 0 3))
+                      (concatenate 'string l-bar "|")))
            (r-bar (format nil "| ~A/~A [~A<~A, ~A~A]"
-                          n-fmt total-fmt elapsed-str remaining-str rate-fmt postfix)))
-      (flet ((fit (s) (if (and ncols (plusp ncols)) (%trim-width s ncols) s)))
-        (if known
-            (let* ((frac (/ (float n 1d0) (float total 1d0)))
-                   (l-bar (format nil "~A~A%|" l-bar (%fixed (* frac 100) 0 3))))
-              (if (eql ncols 0)
-                  (values (concatenate 'string (subseq l-bar 0 (1- (length l-bar)))
-                                       (subseq r-bar 1))
-                          nil nil)
-                  (let* ((width (if ncols
-                                    (max 1 (- ncols (tp:string-width l-bar) (tp:string-width r-bar)))
-                                    10))
-                         (bar (%bar frac width (cond ((eq ascii t) +progress-ascii+)
-                                                     ((stringp ascii) ascii)
-                                                     (t +progress-unicode+))))
-                         (line (fit (concatenate 'string l-bar bar r-bar)))
-                         (start (min (length l-bar) (length line))))
-                    (values line start (min (+ start (length bar)) (length line))))))
-            (values (fit (format nil "~A~A~A [~A, ~A~A]"
-                                 (if (plusp (length prefix)) (concatenate 'string prefix ": ") "")
-                                 n-fmt unit elapsed-str rate-fmt postfix))
-                    nil nil))))))
+                          n-fmt total-fmt elapsed-str remaining-str rate-fmt postfix))
+           (charset (cond ((not known) "  ")
+                          ((eq ascii t) +progress-ascii+)
+                          ((stringp ascii) ascii)
+                          (t +progress-unicode+))))
+      (flet ((fit (line &optional start end)
+               (let ((line (if (and ncols (plusp ncols)) (%trim-width line ncols) line)))
+                 (values line
+                         (and start (min start (length line)))
+                         (and end (min end (length line)))))))
+        (cond ((and known (eql ncols 0))
+               (values (concatenate 'string (subseq l-bar 0 (1- (length l-bar)))
+                                    (subseq r-bar 1))
+                       nil nil))
+              (bar-format
+               (multiple-value-call #'fit
+                                    (%custom-meter
+                                     ;; as tqdm: an empty description takes its colon along
+                                     (if (and known (zerop (length prefix)))
+                                         (%without bar-format "{desc}: ")
+                                         bar-format)
+                                     `(("desc" . ,prefix) ("percentage" . ,(* frac 100))
+                                       ("n" . ,n) ("n_fmt" . ,n-fmt) ("total" . ,total) ("total_fmt" . ,total-fmt)
+                                       ("elapsed" . ,elapsed-str) ("elapsed_s" . ,elapsed)
+                                       ("remaining" . ,remaining-str) ("remaining_s" . ,remaining)
+                                       ("rate" . ,(if slow inv-rate rate)) ("rate_fmt" . ,rate-fmt)
+                                       ("rate_noinv" . ,rate) ("rate_noinv_fmt" . ,rate-noinv-fmt)
+                                       ("rate_inv" . ,inv-rate) ("rate_inv_fmt" . ,rate-inv-fmt)
+                                       ("unit" . ,unit) ("unit_divisor" . ,unit-divisor) ("postfix" . ,postfix)
+                                       ("ncols" . ,ncols) ("l_bar" . ,l-bar) ("r_bar" . ,r-bar))
+                                     frac ncols charset)))
+              (known
+               (let* ((width (if ncols
+                                 (max 1 (- ncols (tp:string-width l-bar) (tp:string-width r-bar)))
+                                 10))
+                      (bar (%bar frac width charset))
+                      (start (length l-bar)))
+                 (fit (concatenate 'string l-bar bar r-bar) start (+ start (length bar)))))
+              (t (fit (format nil "~A~A~A [~A, ~A~A]"
+                              (if (plusp (length prefix)) (concatenate 'string prefix ": ") "")
+                              n-fmt unit elapsed-str rate-fmt postfix))))))))
 
 ;;; ------------------------------------------------------------------
 ;;; PROGRESS: count, clock, smoothed rate.
@@ -163,6 +315,8 @@ average (N - INITIAL) / ELAPSED. POSTFIX is appended after \", \".
    (unit-scale :initarg :unit-scale :initform nil :accessor progress-unit-scale)
    (unit-divisor :initarg :unit-divisor :initform 1000 :accessor progress-unit-divisor)
    (ascii :initarg :ascii :initform nil :accessor progress-ascii)
+   (bar-format :initarg :bar-format :initform nil :accessor progress-bar-format
+               :documentation "FORMAT-METER's :BAR-FORMAT.")
    (postfix :initarg :postfix :initform nil :accessor progress-postfix)
    (smoothing :initarg :smoothing :initform 0.3d0 :accessor progress-smoothing
               :documentation "EMA factor for the rate: 0 = overall average, 1 = last step.")
@@ -220,7 +374,8 @@ FORMAT-METER falls back to the average)."
                 :unit-scale (progress-unit-scale progress)
                 :unit-divisor (progress-unit-divisor progress)
                 :rate (progress-rate progress) :postfix (progress-postfix progress)
-                :initial (progress-initial progress)))
+                :initial (progress-initial progress)
+                :bar-format (progress-bar-format progress)))
 
 (defun %progress-step (progress now)
   "Fold the count and time since the last step into the rate estimate."
@@ -330,12 +485,13 @@ or an erased line. Idempotent. → PROGRESS."
 
 (defun make-progress (&rest initargs &key total description stream ncols tty position leave
                                        mininterval disable unit unit-scale unit-divisor
-                                       ascii postfix smoothing clock initial)
+                                       ascii bar-format postfix smoothing clock initial)
   "A STREAM-PROGRESS (drawn once at once). See FORMAT-METER for the
 display keys; NCOLS may also be a function that returns the width, called at
 each redraw. STREAM defaults to *STANDARD-OUTPUT*, TTY to :AUTO."
   (declare (ignore total description stream ncols tty position leave mininterval disable
-                   unit unit-scale unit-divisor ascii postfix smoothing clock initial))
+                   unit unit-scale unit-divisor ascii bar-format postfix smoothing clock
+                   initial))
   (apply #'make-instance 'stream-progress initargs))
 
 (defmacro with-progress ((var &rest initargs) &body body)

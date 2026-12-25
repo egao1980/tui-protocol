@@ -48,6 +48,10 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 ```
 
 - `format-meter` is tqdm's `format_meter`: rate, ETA, n/total, unknown total, SI units, ASCII or Unicode bars, a fixed `:ncols`.
+- `:bar-format` is tqdm's `bar_format`, for example `"{desc}: {percentage:3.0f}%|{bar:20}| {n_fmt}/{total_fmt} {rate_fmt}"`.
+  - Fields: `desc`, `percentage`, `bar`, `l_bar`, `r_bar`, `n`, `n_fmt`, `total`, `total_fmt`, `elapsed`, `elapsed_s`, `remaining`, `remaining_s`, `rate`, `rate_fmt`, `rate_noinv`, `rate_noinv_fmt`, `rate_inv`, `rate_inv_fmt`, `unit`, `unit_divisor`, `postfix`, `ncols`.
+  - Specs: `[<>][width][.digits][s|d|f]`. For the bar: a width (negative: less than the free width) and `a`, `u` or `b` for ASCII, Unicode or blank.
+  - An unknown number shows as `?` (tqdm: `None`).
 - Combining marks take no cell when `:ncols` cuts a line (tqdm counts them as one).
 - On a TTY (`interactive-stream-p`, or `:tty t`) the line is rewritten with `\r`; `:position n` stacks bars. Other streams get plain lines, at most one a second. `:ncols` may be a function that returns the width, called at each redraw.
 - Rate is tqdm's smoothed EMA (`:smoothing 0.3`). `:clock` takes a fake clock for tests.
@@ -74,9 +78,13 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 - `table` is also a widget: it draws the styles, Up / Down / Page keys scroll.
 - Not covered: markup in cells, sections, `leading`.
 
-**Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 300 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 107 table layouts, all equal.
+**Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 492 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 107 table layouts, all equal.
 
 ## Changes
+
+### 0.7.0
+
+- `format-meter` and progress bars take `:bar-format`, tqdm's `bar_format` (#16). A wrong field signals `meter-format-error` with the restart `use-value`.
 
 ### 0.6.0
 

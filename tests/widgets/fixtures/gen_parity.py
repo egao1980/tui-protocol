@@ -79,6 +79,21 @@ def meter_cases():
     cases.append(dict(n=3, total=10, elapsed=1.0, ncols=40, prefix="下载"))
     # n past total → shown as unknown total
     cases.append(dict(n=11, total=10, elapsed=1.0))
+    # bar_format
+    for f in ("{desc}: {percentage:3.0f}%|{bar:20}| {n_fmt}/{total_fmt} {rate_fmt}{postfix}",
+              "{l_bar}{bar}{r_bar}", "{l_bar}{bar:10}{r_bar}{bar:-10b}", "{l_bar}{bar:8a}|{bar:u}|",
+              "{n}/{total} {unit} {{{elapsed}<{remaining}}}", "{desc:<12}[{bar}] {elapsed_s:7.2f}s",
+              "{desc:>12}|{n:6d}|{n:<6}|{n_fmt:>6}|{rate_noinv_fmt} {rate_inv_fmt}",
+              "{bar}", "no fields", "{percentage:.1f}% {remaining_s:.0f}s {rate:.3f}"):
+        for ncols in (None, 0, 30, 70):
+            for total in (40, None):
+                if total is None and "{total}" in f:
+                    continue            # tqdm shows None, we show ?
+                for prefix in ("", "Copy"):
+                    cases.append(dict(n=17, total=total, elapsed=8.0, bar_format=f, ncols=ncols,
+                                      prefix=prefix))
+            cases.append(dict(n=2, total=40, elapsed=8.0, bar_format=f, ncols=ncols, ascii=True,
+                              postfix="x=1", unit="B", unit_scale=True))
     return cases
 
 
