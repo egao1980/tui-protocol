@@ -532,7 +532,7 @@ or its index); NIL = the receiving bar, or the first of a group."
   (total nil :type (or null real))
   (description nil :type (or null string)))
 
-(defclass progress-bar (widget progress)
+(defclass progress-bar (ticking-widget progress)
   ((style :initarg :style :initform tp:+default-style+ :accessor progress-bar-style)
    (bar-style :initarg :bar-style :initform nil :accessor progress-bar-bar-style
               :documentation "Style of the bar cells; NIL = STYLE.")
@@ -555,18 +555,21 @@ or its index); NIL = the receiving bar, or the first of a group."
     (setf (progress-n bar) (progress-message-n message)))
   (progress-update bar (progress-message-advance message)))
 
-(defun %tick-command (interval running)
-  (and interval running (tui:tick interval)))
+(defun %tick-command (widget interval running start)
+  "The next tick of WIDGET (START: the first one), or NIL."
+  (when (and interval running)
+    (if start (%start-ticks widget interval) (%next-tick widget interval))))
 
 (defmethod widget-init ((bar progress-bar))
-  (%tick-command (progress-bar-interval bar) (not (progress-finished-p bar))))
+  (%tick-command bar (progress-bar-interval bar) (not (progress-finished-p bar)) t))
 
 (defmethod widget-update ((bar progress-bar) message)
   (cond ((progress-message-p message)
          (%apply-progress-message bar message)
          (values bar nil nil))
-        ((tui:tick-message-p message)
-         (values bar (%tick-command (progress-bar-interval bar) (not (progress-finished-p bar)))
+        ((%own-tick-p bar message)
+         (values bar (%tick-command bar (progress-bar-interval bar)
+                                    (not (progress-finished-p bar)) nil)
                  nil))
         (t (values bar nil nil))))
 
@@ -587,7 +590,7 @@ or its index); NIL = the receiving bar, or the first of a group."
   (when (plusp (tui:canvas-rows canvas))
     (%draw-meter bar canvas 0)))
 
-(defclass progress-group (widget)
+(defclass progress-group (ticking-widget)
   ((bars :initarg :bars :initform '() :accessor progress-group-bars
          :documentation "PROGRESS-BARs, drawn one per row in order.")
    (interval :initarg :interval :initform nil :accessor progress-group-interval
@@ -604,7 +607,7 @@ or its index); NIL = the receiving bar, or the first of a group."
   (some (lambda (b) (not (progress-finished-p b))) (progress-group-bars group)))
 
 (defmethod widget-init ((group progress-group))
-  (%tick-command (progress-group-interval group) (%group-running-p group)))
+  (%tick-command group (progress-group-interval group) (%group-running-p group) t))
 
 (defmethod widget-update ((group progress-group) message)
   (cond ((progress-message-p message)
@@ -616,8 +619,9 @@ or its index); NIL = the receiving bar, or the first of a group."
                        (t (find which bars)))))
            (when bar (%apply-progress-message bar message))
            (values group nil nil)))
-        ((tui:tick-message-p message)
-         (values group (%tick-command (progress-group-interval group) (%group-running-p group))
+        ((%own-tick-p group message)
+         (values group (%tick-command group (progress-group-interval group)
+                                      (%group-running-p group) nil)
                  nil))
         (t (values group nil nil))))
 

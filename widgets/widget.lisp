@@ -58,6 +58,23 @@ WIDGET. Mouse, tick, resize and focus messages always get through."
       (values widget nil nil)
       (call-next-method)))
 
+(defclass ticking-widget (widget)
+  ((tick-id :initform nil
+            :documentation "Id of the running chain of ticks, new at each start."))
+  (:documentation "A widget that keeps itself going with ticks of its own."))
+
+(defun %start-ticks (widget seconds)
+  "→ the command for the first tick of a new chain; ticks of an older one no
+longer count."
+  (tui:tick seconds :id (setf (slot-value widget 'tick-id) (gensym "TICK-"))))
+
+(defun %next-tick (widget seconds)
+  (tui:tick seconds :id (slot-value widget 'tick-id)))
+
+(defun %own-tick-p (widget message)
+  (with-slots (tick-id) widget
+    (and tick-id (tui:tick-message-p message) (eq tick-id (tui:tick-message-id message)))))
+
 ;;; ------------------------------------------------------------------
 ;;; Events
 

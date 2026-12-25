@@ -12,7 +12,7 @@
 
 (defparameter +braille-frames+ '("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"))
 
-(defclass spinner (widget)
+(defclass spinner (ticking-widget)
   ((frames :initarg :frames :initform +braille-frames+ :accessor spinner-frames)
    (frame :initform 0 :accessor spinner-frame
           :documentation "Index into FRAMES.")
@@ -23,9 +23,10 @@
   (:documentation "A frame animation driven by tick messages."))
 
 (defun spinner-start (spinner)
-  "Activate SPINNER. → the command that starts its ticks."
+  "Activate SPINNER. → the command that starts its ticks; a tick still pending
+from before is then ignored."
   (setf (spinner-active-p spinner) t)
-  (tui:tick (spinner-interval spinner)))
+  (%start-ticks spinner (spinner-interval spinner)))
 
 (defun spinner-stop (spinner)
   "Deactivate SPINNER (its pending tick is then ignored). → NIL."
@@ -34,14 +35,14 @@
 
 (defmethod widget-init ((spinner spinner))
   (when (spinner-active-p spinner)
-    (tui:tick (spinner-interval spinner))))
+    (%start-ticks spinner (spinner-interval spinner))))
 
 (defmethod widget-update ((spinner spinner) message)
-  (if (and (tui:tick-message-p message) (spinner-active-p spinner))
+  (if (and (spinner-active-p spinner) (%own-tick-p spinner message))
       (let ((n (length (spinner-frames spinner))))
         (setf (spinner-frame spinner)
               (if (plusp n) (mod (1+ (spinner-frame spinner)) n) 0))
-        (values spinner (tui:tick (spinner-interval spinner)) nil))
+        (values spinner (%next-tick spinner (spinner-interval spinner)) nil))
       (values spinner nil nil)))
 
 (defmethod widget-view ((spinner spinner) canvas)

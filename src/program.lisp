@@ -31,10 +31,11 @@ becomes a warning, so that it does not hide the first one.")
 
 ;;; Commands: :QUIT, (TICK seconds), (TASK function), (BATCH command …).
 
-(defun tick (seconds)
-  "Command: deliver a TICK-MESSAGE after SECONDS."
+(defun tick (seconds &key id)
+  "Command: deliver a TICK-MESSAGE after SECONDS. ID comes back as its
+TICK-MESSAGE-ID: who asked for the tick."
   (check-type seconds (real 0))
-  (list :tick seconds))
+  (list :tick seconds id))
 
 (defun task (function)
   "Command: call FUNCTION on another thread; a non-NIL return value is sent back
@@ -133,10 +134,11 @@ waits for the read's timeout (at most 50 ms).")
   (cond ((null command))
         ((eq command :quit) (setf (tui-run-quit run) :quit))
         ((eq (first command) :tick)
-         (push (cons (+ (get-internal-real-time)
-                        (round (* (second command) internal-time-units-per-second)))
-                     (second command))
-               (tui-run-timers run)))
+         (destructuring-bind (seconds id) (rest command)
+           (push (cons (+ (get-internal-real-time)
+                          (round (* seconds internal-time-units-per-second)))
+                       id)
+                 (tui-run-timers run))))
         ((eq (first command) :task)
          (let ((function (second command)))
            (bt2:make-thread (lambda ()
@@ -161,7 +163,8 @@ waits for the read's timeout (at most 50 ms).")
     (setf (tui-run-timers run)
           (remove-if (lambda (timer)
                        (when (<= (car timer) now)
-                         (push (make-tick-message :time (/ now internal-time-units-per-second))
+                         (push (make-tick-message :time (/ now internal-time-units-per-second)
+                                                  :id (cdr timer))
                                due)
                          t))
                      (tui-run-timers run)))

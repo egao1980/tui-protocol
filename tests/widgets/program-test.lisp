@@ -71,4 +71,4 @@
          (program (w:make-widget-program spinner)))
     (multiple-value-bind (model command) (tui:tui-init program)
       (ok (eq spinner model))
-      (ok (equal (tui:tick 0.25) command)))))
+      (ok (= 0.25 (tui:tick-message-time (tick-of command)))))))
