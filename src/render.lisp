@@ -56,6 +56,12 @@
                   (vector-push-extend (logior #x80 (logand (ash code -6) #x3f)) out)
                   (vector-push-extend (logior #x80 (logand code #x3f)) out)))))
 
+(defun %seen-on-blanks-p (style)
+  "True when STYLE shows on a blank cell in another way than by its background.
+Erasing (ECH) keeps the background only, so such a cell is written as a space."
+  (or (tp:style-inverse style) (tp:style-underline style) (tp:style-overline style)
+      (tp:style-strikethrough style) (tp:style-hyperlink style)))
+
 (defun %render (old new full synchronized cursor)
   (let ((out (make-array 256 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
         (style nil) (link nil) (px -1) (py -1))
@@ -103,7 +109,11 @@
                                   do (incf end))
                             (move x y)
                             (set-style (tp:cell-style cell))
-                            (emit (format nil "~C[~DX" #\Esc (- end x)))
+                            (cond ((%seen-on-blanks-p (tp:cell-style cell))
+                                   (emit (make-string (- end x) :initial-element #\Space))
+                                   ;; Pending wrap at the last column, as below.
+                                   (setf px (if (>= end cols) -1 end)))
+                                  (t (emit (format nil "~C[~DX" #\Esc (- end x)))))
                             (setf x end)))
                          (t
                           (move x y)
