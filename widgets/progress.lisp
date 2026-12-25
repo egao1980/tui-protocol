@@ -247,7 +247,9 @@ FORMAT-METER falls back to the average)."
   ((stream :initarg :stream :initform *standard-output* :reader progress-stream)
    (tty :initarg :tty :initform :auto
         :documentation ":AUTO = INTERACTIVE-STREAM-P of the stream.")
-   (ncols :initarg :ncols :initform nil :accessor progress-ncols)
+   (ncols :initarg :ncols :initform nil :accessor progress-ncols
+          :documentation "FORMAT-METER's :NCOLS, or a function of no arguments that
+returns it, called at each redraw (a terminal whose width changes).")
    (position :initarg :position :initform 0 :reader progress-position
              :documentation "Row below the cursor for stacked bars (TTY only).")
    (leave :initarg :leave :initform t :reader progress-leave-p
@@ -290,7 +292,10 @@ one per redraw, never carriage returns or escapes."))
 (defun progress-refresh (progress)
   "Redraw PROGRESS now. → PROGRESS."
   (unless (or (progress-disabled-p progress) (progress-closed-p progress))
-    (%display progress (progress-line progress :ncols (progress-ncols progress))))
+    (let ((ncols (progress-ncols progress)))
+      (%display progress (progress-line progress :ncols (if (functionp ncols)
+                                                            (funcall ncols)
+                                                            ncols)))))
   progress)
 
 (defmethod initialize-instance :after ((p stream-progress) &key)
@@ -324,10 +329,11 @@ or an erased line. Idempotent. → PROGRESS."
   progress)
 
 (defun make-progress (&rest initargs &key total description stream ncols tty position leave
-                                          mininterval disable unit unit-scale unit-divisor
-                                          ascii postfix smoothing clock initial)
+                                       mininterval disable unit unit-scale unit-divisor
+                                       ascii postfix smoothing clock initial)
   "A STREAM-PROGRESS (drawn once at once). See FORMAT-METER for the
-display keys; STREAM defaults to *STANDARD-OUTPUT*, TTY to :AUTO."
+display keys; NCOLS may also be a function that returns the width, called at
+each redraw. STREAM defaults to *STANDARD-OUTPUT*, TTY to :AUTO."
   (declare (ignore total description stream ncols tty position leave mininterval disable
                    unit unit-scale unit-divisor ascii postfix smoothing clock initial))
   (apply #'make-instance 'stream-progress initargs))

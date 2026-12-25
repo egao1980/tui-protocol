@@ -165,6 +165,39 @@ def table_cases():
     cases.append(dict(columns=[dict(header="A"), dict(header="")],
                       rows=[["", "x"], ["multi\nline", "y"]], box="SQUARE", width=30))
     cases.append(dict(columns=[dict(header="Only")], rows=[], box="HEAVY_HEAD", width=30))
+    # footers
+    sums = dict(columns=[dict(header="Item", footer="Total"),
+                         dict(header="Price", justify="right", footer="12.50"),
+                         dict(header="Note")],
+                rows=[["Tea", "3.50", "a long note that wraps"], ["Cake", "9.00", ""]],
+                show_footer=True)
+    for b in BOXES:
+        cases.append(dict(sums, box=b, width=40))
+    cases.append(dict(sums, box=None, width=40))
+    cases.append(dict(sums, box="SQUARE", width=24, show_lines=True))
+    cases.append(dict(sums, box="SQUARE", width=40, show_header=False, show_edge=False))
+    cases.append(dict(sums, box="SQUARE", width=40, padding=[1, 1], collapse_padding=True))
+    cases.append(dict(sums, box="SQUARE", width=40, padding=[1, 1], pad_edge=False))
+    cases.append(dict(sums, box="SQUARE", width=40, rows=[]))
+    # vertical alignment
+    for v in ("top", "middle", "bottom"):
+        for w in (40, 22):
+            cases.append(dict(columns=[dict(header="Key and more", vertical=v), dict(header="Text"),
+                                       dict(header="N", vertical=v, justify="right",
+                                            footer="two\nlines")],
+                              rows=[["a", "one two three four five six seven", "1"],
+                                    ["b\nc", "x\ny\nz\nw", "2"]],
+                              show_footer=True, box="SQUARE", width=w))
+    # ratios: only with expand
+    for ratios in ((1, 1, 1), (1, 2, 3), (None, 1, 3), (2, None, None), (0, 1, None), (0, 0, 0)):
+        for w in (60, 31, 14):
+            cases.append(dict(columns=[dict(header=h, ratio=r)
+                                       for h, r in zip(("Id", "Description", "Notes"), ratios)],
+                              rows=LONG["rows"], box="SQUARE", width=w, expand=True))
+    cases.append(dict(columns=[dict(header="Id", ratio=1), dict(header="Notes", ratio=4)],
+                      rows=[["1", "ok"]], box="SQUARE", width=40))
+    cases.append(dict(columns=[dict(header="Id", ratio=1, width=9), dict(header="Notes", ratio=4)],
+                      rows=[["1", "ok"]], box="SQUARE", width=20, expand=True))
     return cases
 
 
@@ -173,14 +206,15 @@ def build(c):
               show_header=c.get("show_header", True), show_edge=c.get("show_edge", True),
               show_lines=c.get("show_lines", False), padding=tuple(c.get("padding", (0, 1))),
               pad_edge=c.get("pad_edge", True), collapse_padding=c.get("collapse_padding", False),
-              expand=c.get("expand", False),
+              expand=c.get("expand", False), show_footer=c.get("show_footer", False),
               title=Text(c["title"]) if "title" in c else None,
               caption=Text(c["caption"]) if "caption" in c else None)
     for col in c["columns"]:
         t.add_column(Text(col["header"]), justify=col.get("justify", "left"),
                      no_wrap=col.get("no_wrap", False), overflow=col.get("overflow", "ellipsis"),
                      width=col.get("width"), min_width=col.get("min_width"),
-                     max_width=col.get("max_width"))
+                     max_width=col.get("max_width"), ratio=col.get("ratio"),
+                     vertical=col.get("vertical", "top"), footer=Text(col.get("footer", "")))
     for row in c["rows"]:
         t.add_row(*[Text(x) for x in row])
     return t

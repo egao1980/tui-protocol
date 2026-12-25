@@ -48,7 +48,8 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 ```
 
 - `format-meter` is tqdm's `format_meter`: rate, ETA, n/total, unknown total, SI units, ASCII or Unicode bars, a fixed `:ncols`.
-- On a TTY (`interactive-stream-p`, or `:tty t`) the line is rewritten with `\r`; `:position n` stacks bars. Other streams get plain lines, at most one a second.
+- Combining marks take no cell when `:ncols` cuts a line (tqdm counts them as one).
+- On a TTY (`interactive-stream-p`, or `:tty t`) the line is rewritten with `\r`; `:position n` stacks bars. Other streams get plain lines, at most one a second. `:ncols` may be a function that returns the width, called at each redraw.
 - Rate is tqdm's smoothed EMA (`:smoothing 0.3`). `:clock` takes a fake clock for tests.
 - Widgets: `progress-bar` (one row at the canvas width, `:bar-style`, `:interval` redraw ticks) and `progress-group` (one row per bar). A worker sends `make-progress-message`.
 
@@ -68,12 +69,20 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 
 - Same column widths, word wrap and overflow (`:ellipsis` / `:fold` / `:crop`) as rich at a given width; wide characters count two cells.
 - All 19 rich box styles (`table-box-names`), `:show-header`, `:show-edge`, `:show-lines`, `:padding`, `:pad-edge`, `:collapse-padding`, `:expand`, `:title`, `:caption`; per column `:width`, `:min-width`, `:max-width`, `:no-wrap`.
-- `table` is also a widget: header and border styles, Up / Down / Page keys scroll.
-- Not covered: column ratios, footers, row styles, markup in cells.
+- `:footer` per column with `:show-footer t`, `:vertical` alignment, `:ratio` with `:expand t`.
+- A cell is a string, anything `princ` shows, or styled runs. `:header-style`, `:footer-style`, `:border-style`, and `:row-styles` that the rows take in turn.
+- `table` is also a widget: it draws the styles, Up / Down / Page keys scroll.
+- Not covered: markup in cells, sections, `leading`.
 
-**Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 300 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 56 table layouts, all equal.
+**Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 300 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 107 table layouts, all equal.
 
 ## Changes
+
+### 0.6.0
+
+- Tables (#8): a `:footer` per column with `:show-footer`; `:ratio` columns share the width of an `:expand` table; `:vertical` alignment; `:row-styles` in turn; cells of styled runs keep their styles over wraps and cuts.
+- `table-render` returns the lines as styled runs too (third value) and has the line kind `:footer`. The borders of the header row take the border style, as in rich.
+- `:ncols` of a stream progress may be a function, called at each redraw.
 
 ### 0.5.0
 
