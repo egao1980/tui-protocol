@@ -387,6 +387,19 @@ the menu on a non-NIL result, else close it."
         (%close-menu input))
     found))
 
+(defun text-input-refresh-completion (input)
+  "Ask the completion function again, for candidates that arrived after the
+user typed: when the menu is open (the selected candidate stays selected if it
+is still there), or the token at the cursor starts with a trigger. Otherwise
+nothing. → the candidates, or NIL."
+  (with-slots (candidates cindex completion-function) input
+    (when (and completion-function (or candidates (%triggered-p input)))
+      (let* ((selected (and candidates (nth cindex candidates)))
+             (found (%query input))
+             (index (and selected (position selected found :test #'string=))))
+        (when index (setf cindex index))
+        found))))
+
 (defun %replace-token (input candidate)
   (%close-menu input)
   (with-slots (row col) input

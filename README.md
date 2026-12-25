@@ -81,6 +81,7 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 - `tui-end (program model reason)` is called once when `run-tui` is over (#13). `reason` is `:quit`, `:input-end` or `:error`. The terminal is already given back.
 - `tui-send` wakes the loop through the new `backend-wake (backend)` (#12; default: nothing, the loop polls). A pending tick no longer delays sent messages or the Escape key past 50 ms.
 - New command `(suspend fn)` (#3): the terminal is given back, `fn` runs (an editor, a pager), the terminal is taken again and drawn in full. A non-NIL value comes back as a message.
+- `text-input-refresh-completion` asks the completion function again (#5), for candidates that arrive after the user typed.
 - New: `text-width`; in the widgets `expand-tabs` and `widget-tab-width`.
 
 ### 0.4.0
