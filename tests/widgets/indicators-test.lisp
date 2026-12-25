@@ -71,6 +71,11 @@
   (ok (equal '("abcd…") (lines (status :left "abcdefg") 5 1)) "no right")
   (ok (equal '("     right") (lines (status :right "right") 10 1)) "no left"))
 
+(deftest status-line-with-tabs
+  (ok (equal '("a       b          x       y")
+             (lines (status :left (u "a" #\Tab "b") :right (u "x" #\Tab "y")) 28 1))
+      "the right side ends at the edge"))
+
 (deftest status-line-styles
   (let* ((inv (tp:make-style :inverse t))
          (canvas (draw (status :left "ab" :right (w:text-run "ok" :bold t) :style inv) 10 2)))

@@ -406,6 +406,19 @@ it was called with."
     (ok (equal '((4 0) (5 0)) (inverse-cells canvas)) "both cells of the wide char")
     (ok (eq :wide (tp:cell-width (tui:canvas-cell canvas 4 0))))))
 
+(deftest text-input-view-tabs
+  (let ((in (input :prompt "> " :value (u "ab" #\Tab "c"))))
+    (ok (= 7 (w:text-input-cursor-column in)) "after a prompt of 2 the tab takes 4 cells")
+    (let ((canvas (draw in 12 2)))
+      (ok (equal '("> ab    c" "") (tui:canvas-lines canvas)))
+      (ok (equal '((9 0)) (inverse-cells canvas))))
+    (testing "the row breaks where the tab fills it"
+      (ok (equal '("> ab" "  c") (lines in 8 2)))))
+  (testing "Up keeps the display column"
+    (let ((in (input :prompt "" :value (u #\Tab "x" #\Newline "12345678"))))
+      (feed in (key :arrow-up))
+      (ok (equal '(0 1) (cursor in))))))
+
 (deftest text-input-view-placeholder
   (let* ((in (input :placeholder "Ask anything"))
          (canvas (draw in 20 2)))

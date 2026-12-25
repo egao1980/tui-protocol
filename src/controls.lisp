@@ -75,7 +75,8 @@ class (file header). Request: action \"draw\", resource the class.")
         (policy *control-char-policy*))
     (if (and cache (eq (car cache) policy))
         (cdr cache)
-        (let ((table (loop for class in '("tab" "c0" "del" "c1" "graphic")
+        ;; "graphic" first: nearly every character looked up is one.
+        (let ((table (loop for class in '("graphic" "tab" "c0" "del" "c1")
                            collect (cons class (%decision-action
                                                 (control-class-decision class policy))))))
           (setf *control-actions* (cons policy table))

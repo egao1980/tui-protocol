@@ -13,6 +13,9 @@
           :documentation "Cells across, as of the last WIDGET-VIEW (or the initarg).")
    (height :initarg :height :initform 24 :accessor widget-height
            :documentation "Rows, as of the last WIDGET-VIEW (or the initarg).")
+   (tab-width :initarg :tab-width :initform 8 :accessor widget-tab-width
+              :documentation "Cells between tab stops: the canvas's, as of the last
+WIDGET-VIEW (or the initarg).")
    (focused :initarg :focused :initform t :accessor widget-focused-p
             :documentation "An unfocused widget ignores key and paste messages
 and draws no cursor."))
@@ -37,6 +40,9 @@ unfocused widget ignores key and paste messages.")
 TUI:SUB-CANVAS to place it). Records the canvas size as WIDGET-WIDTH /
 WIDGET-HEIGHT first, so scrolling uses the size last drawn. The return
 value is ignored."))
+
+(defmethod widget-view :before ((widget widget) canvas)
+  (setf (widget-tab-width widget) (tui:canvas-tab-width canvas)))
 
 (defun %ignored-message-p (widget message)
   "True for a key release, and for key and paste messages to an unfocused

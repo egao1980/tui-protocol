@@ -76,6 +76,10 @@ MIN-WIDTH / MAX-WIDTH bound it."
         ((or (text-run-p x) (consp x)) (runs-string x))
         (t (princ-to-string x))))
 
+(defun %no-tabs (text)
+  "TEXT with tabs as spaces, stops every 8 cells from the cell's own start."
+  (if (find #\Tab text) (runs-string (expand-tabs text)) text))
+
 (defun %as-column (spec)
   (etypecase spec
     (table-column spec)
@@ -340,7 +344,7 @@ columns. → TABLE."
                     (table-column-cells col))))
     (loop for (text . more) on texts
           for first = t then nil
-          collect (cons text (%cell-padding table ci first (null more))))))
+          collect (cons (%no-tabs text) (%cell-padding table ci first (null more))))))
 
 (defun %normalize (m)
   (let* ((mn (car m)) (mx (cdr m))
@@ -485,7 +489,7 @@ columns. → TABLE."
 
 (defun %annotation (text width)
   "TEXT wrapped (fold) and centred at WIDTH."
-  (%wrap-cell (%cell-text text) (max 1 width) :center :fold nil))
+  (%wrap-cell (%no-tabs (%cell-text text)) (max 1 width) :center :fold nil))
 
 (defun table-render (table width)
   "Lay TABLE out at most WIDTH cells wide (rich's rules). → (values lines

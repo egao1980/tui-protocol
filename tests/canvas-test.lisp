@@ -83,6 +83,22 @@
     (tui:draw-text c 0 0 (str "a" #\Tab "b"))
     (ok (equal (tui:canvas-lines c) '("a       bx")))))
 
+(deftest text-width-is-what-draw-text-takes
+  (ok (= 8 (tui:text-width (str #\Tab))))
+  (ok (= 8 (tui:text-width (str "ab" #\Tab))))
+  (ok (= 6 (tui:text-width (str #\Tab) :column 2)) "from column 2 to the stop at 8")
+  (ok (= 4 (tui:text-width (str "ab" #\Tab) :tab-width 4)))
+  (ok (= 1 (tui:text-width (str "ab" #\Tab "c") :start 3)))
+  (ok (= 6 (tui:text-width (str "ab" #\Tab "c") :start 2 :end 3 :column 2)))
+  (dolist (text (list "" "abc" "日本" (str "e" #x301) (str "a" #\Tab "日" #\Tab #\Tab "b")
+                      (str #\Tab #x301 "x") (hostile)))
+    (dolist (tab-width '(1 4 8))
+      (dolist (x '(-3 0 1 5 9))
+        (let ((canvas (tui:make-canvas 40 1 :tab-width tab-width)))
+          (ok (= (tui:draw-text canvas x 0 text)
+                 (+ x (tui:text-width text :column x :tab-width tab-width)))
+              (format nil "~S from ~D, tab width ~D" text x tab-width)))))))
+
 (deftest-parametrize controls-become-replacement
     ((code) 0 7 8 10 13 27 #x7f #x80 #x85 #x9b #x9f)
   (let ((c (tui:make-canvas 4 1)))

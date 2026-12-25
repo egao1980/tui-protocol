@@ -66,6 +66,16 @@
     (ok (= 2 (w:viewport-row-count vp)))
     (ok (equal '("hello brav" "x" "" "") (lines vp 10 4)) "no wrap: clipped")))
 
+(deftest viewport-wraps-tabs-as-drawn
+  (let ((vp (viewport :lines (list (u #\Tab "ab cd")))))
+    (ok (equal '("        ab" "cd" "") (lines vp 10 3)))
+    (testing "the canvas's tab width counts, and a change of it wraps again"
+      (let ((canvas (tui:make-canvas 10 3 :tab-width 4)))
+        (w:widget-view vp canvas)
+        (ok (equal '("    ab cd" "" "") (tui:canvas-lines canvas)))
+        (ok (= 4 (w:widget-tab-width vp)))
+        (ok (= 1 (w:viewport-row-count vp)))))))
+
 (deftest viewport-follow-tail
   (let ((vp (viewport :follow t :width 10 :height 3)))
     (apply #'w:viewport-append vp (numbered 5))

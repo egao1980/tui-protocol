@@ -78,3 +78,46 @@
       "a wide char that would cross the limit is dropped")
   (ok (string= "ab.." (w:runs-string (w:truncate-runs "abcdef" 4 :ellipsis ".."))))
   (ok (<= (w:runs-width (w:truncate-runs "日本語日本語" 5)) 5)))
+
+(deftest runs-measure-tabs-as-drawn
+  (let ((line (list (w:text-run (u "ab" #\Tab)) (w:text-run (u "c" #\Tab "d") :bold t))))
+    (ok (= 17 (w:runs-width line)))
+    (ok (= 15 (w:runs-width line :column 2)) "2..17")
+    (ok (= 9 (w:runs-width line :tab-width 4)))
+    (let ((canvas (tui:make-canvas 30 1)))
+      (ok (= 17 (w:draw-runs canvas 0 0 line)))
+      (ok (= 17 (w:draw-runs canvas 2 0 line)) "the column after the text"))))
+
+(deftest wrap-runs-with-tabs
+  (ok (equal (list (u #\Tab "ab") "cd") (wrapped (u #\Tab "ab cd") 10)))
+  (ok (equal (list (u "a" #\Tab "b") (u #\Tab "cd")) (wrapped (u "a" #\Tab "b" #\Tab "cd") 10))
+      "the tab stops of the next line count from its own start")
+  (ok (equal (list (u #\Tab) "x") (wrapped (u #\Tab "x") 4))
+      "a tab wider than the line still takes a line")
+  (ok (equal (list (u "ab" #\Tab "cd"))
+             (mapcar #'w:runs-string (w:wrap-runs (u "ab" #\Tab "cd") 8 :column 2)))
+      "drawn from column 2 the tab takes 4 cells")
+  (ok (equal (list (u "ab" #\Tab "cd"))
+             (mapcar #'w:runs-string (w:wrap-runs (u "ab" #\Tab "cd") 6 :tab-width 4)))))
+
+(deftest truncate-runs-with-tabs
+  (flet ((cut (width &rest keys)
+           (w:runs-string (apply #'w:truncate-runs (u "ab" #\Tab "cdef") width keys))))
+    (ok (string= (u "ab" #\Tab "cdef") (cut 12)))
+    (ok (string= (u "ab" #\Tab "c…") (cut 10)))
+    (ok (string= "ab…" (cut 8)) "no room for the tab and the ellipsis")
+    (ok (string= (u "ab" #\Tab "cdef") (cut 10 :column 2)))
+    (ok (string= (u "ab" #\Tab "cdef") (cut 8 :tab-width 4)))))
+
+(deftest expand-tabs-to-spaces
+  (ok (string= "ab      c" (w:runs-string (w:expand-tabs (u "ab" #\Tab "c")))))
+  (ok (string= "ab    c" (w:runs-string (w:expand-tabs (u "ab" #\Tab "c") :column 2))))
+  (ok (string= "ab  c" (w:runs-string (w:expand-tabs (u "ab" #\Tab "c") :tab-width 4))))
+  (ok (string= (u "ab" #\Newline "        c")
+               (w:runs-string (w:expand-tabs (u "ab" #\Newline #\Tab "c"))))
+      "a newline starts again at COLUMN")
+  (let ((runs (w:expand-tabs (list (w:text-run "a") (w:text-run (u #\Tab "b") :bold t)))))
+    (ok (equal '("a" "       b") (mapcar #'w:text-run-text runs)))
+    (ok (tp:style-bold (w:text-run-style (second runs))) "styles are kept"))
+  (let ((line (list (w:text-run "plain"))))
+    (ok (eq (first line) (first (w:expand-tabs line))) "nothing to expand: the same run")))

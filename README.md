@@ -19,7 +19,7 @@ Full-screen terminal programs for [cl-stack](https://github.com/egao1980/cl-stac
 
 | Piece | What it does |
 |-------|--------------|
-| Canvas | `draw-text` handles wide characters, combining marks and clipping. Also `fill-rect`, `draw-box`, and `sub-canvas` (a clipped view). |
+| Canvas | `draw-text` handles wide characters, combining marks and clipping. Also `fill-rect`, `draw-box`, and `sub-canvas` (a clipped view). `text-width` says how many cells `draw-text` gives a string from a column. |
 | Control characters | Never reach the terminal. A tab erases up to the next tab stop (`make-canvas … :tab-width`, default 8). Every other C0 control, DEL and C1 control (ESC, CR, BS, NEL, CSI, …) shows as U+FFFD (`+control-replacement+`), so text can't inject escape sequences. The class → action table is the policy-protocol policy `*control-char-policy*`; `control-char-action`, `control-class-decision` explain it. |
 | `render-diff` / `render-full` | Canvas → VT bytes: only changed cells, minimal SGR and cursor moves, ECH for blank runs, OSC 8 links, optional DEC 2026 synchronized output |
 | `decode-input` | Terminal bytes → `key-message` / `mouse-message` / `paste-message` / `focus-message`. Covers legacy and xterm-modified keys, SS3, CSI-u, `modifyOtherKeys`, SGR and X10 mouse, and bracketed paste. Partial sequences are held across reads; `flush-input` releases a lone ESC. |
@@ -33,7 +33,7 @@ Backends supply the bytes: `tui-backend-terminal` (headless, on any `terminal-pr
 
 ## Widgets (`tui-protocol/widgets`)
 
-Composable widgets for a coding-agent CLI. Each widget is its own model: `widget-update (w message) → (values w command event)` and `widget-view (w canvas)`. The widgets are `text-input` (multi-line, history, paste, wide characters, a completion hook for `@` mentions), `viewport` (wrap, paging, follow-tail), `select-list`, `confirm-dialog` (permission prompts), `spinner`, `status-line`, `progress-bar` / `progress-group` and `table`, plus styled `text-run`s. `make-widget-program` runs one widget as a program. The locked contract is in the brief's "H1b — widgets, locked" section.
+Composable widgets for a coding-agent CLI. Each widget is its own model: `widget-update (w message) → (values w command event)` and `widget-view (w canvas)`. The widgets are `text-input` (multi-line, history, paste, wide characters, a completion hook for `@` mentions), `viewport` (wrap, paging, follow-tail), `select-list`, `confirm-dialog` (permission prompts), `spinner`, `status-line`, `progress-bar` / `progress-group` and `table`, plus styled `text-run`s. `wrap-runs` / `truncate-runs` / `runs-width` count a tab as drawn from `:column` with `:tab-width`; `expand-tabs` turns tabs into spaces. `make-widget-program` runs one widget as a program. The locked contract is in the brief's "H1b — widgets, locked" section.
 
 ### Progress (tqdm's format)
 
@@ -74,6 +74,11 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 **Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 300 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 56 table layouts, all equal.
 
 ## Changes
+
+### 0.5.0
+
+- Widgets measure a tab as it is drawn (#14): `runs-width`, `wrap-runs` and `truncate-runs` take `:column` (default 0) and `:tab-width` (default 8). The viewport, lists, dialogs, text input, status line and table cells use them.
+- New: `text-width`; in the widgets `expand-tabs` and `widget-tab-width`.
 
 ### 0.4.0
 

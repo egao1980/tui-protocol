@@ -146,9 +146,15 @@ characters dropped."
 (defun %word-char-p (char)
   (or (alphanumericp char) (char= char #\_)))
 
-(defun %column-index (line column)
+(defun %line-cells (input line start end)
+  "The cells LINE[START, END) takes when START is drawn right after the prompt."
+  (tui:text-width line :start start :end end :tab-width (widget-tab-width input)
+                       :column (tp:string-width (text-input-prompt input))))
+
+(defun %column-index (input line column)
   "The largest cluster boundary in LINE whose prefix is at most COLUMN cells."
-  (%fit-end line 0 (length line) column))
+  (%fit-end line 0 (length line) column :tab-width (widget-tab-width input)
+                                        :column (tp:string-width (text-input-prompt input))))
 
 ;;; ------------------------------------------------------------------
 ;;; Accessors
@@ -190,8 +196,8 @@ browsing and completion end."
 
 (defun text-input-cursor-column (input)
   "The cursor's display column in its line, before wrapping (wide = 2,
-combining = 0)."
-  (tp:string-width (%line input) :end (slot-value input 'col)))
+combining = 0, a tab as drawn after the prompt)."
+  (%line-cells input (%line input) 0 (slot-value input 'col)))
 
 (defun text-input-completing-p (input)
   "True while the completion menu is open."
@@ -338,7 +344,7 @@ draft). → true when it acted."
       (if (<= 0 target (%last-row input))
           (let ((column (text-input-cursor-column input)))
             (%close-menu input)
-            (%move-to input target (%column-index (%line input target) column)))
+            (%move-to input target (%column-index input (%line input target) column)))
           (%history-step input delta)))))
 
 (defun %submit (input)
@@ -521,21 +527,21 @@ the menu on a non-NIL result, else close it."
       (multiple-value-bind (crow ccol) (text-input-cursor input)
         (loop for line in (slot-value input 'lines)
               for li from 0
-              do (let ((ranges (%break-ranges line 0 (length line) tw :words nil)))
+              do (let ((ranges (%break-ranges line 0 (length line) tw :words nil :column pw
+                                                                      :tab-width (widget-tab-width input))))
                    (loop for ((start . end) . more) on ranges
                          do (push (list line start end) rows)
                             (when (and (= li crow)
                                        (or (< ccol end) (and (null more) (= ccol end)))
                                        (<= start ccol))
                               (if (and (null more) (= ccol end) (< start end)
-                                       (= tw (tp:string-width line :start start :end end)))
+                                       (<= tw (%line-cells input line start end)))
                                   ;; A full last row: the cursor goes on an extra row.
                                   (progn (incf count)
                                          (push (list line end end) rows)
                                          (setf cursor-row count cursor-x pw))
                                   (setf cursor-row count
-                                        cursor-x (+ pw (tp:string-width line :start start
-                                                                             :end ccol)))))
+                                        cursor-x (+ pw (%line-cells input line start ccol)))))
                             (incf count)))))
       (setf rows (coerce (nreverse rows) 'vector))
       (let* ((n (length rows))
@@ -567,4 +573,4 @@ the menu on a non-NIL result, else close it."
                                 (truncate-runs (concatenate 'string
                                                             (if (= ci index) "> " "  ")
                                                             (nth ci candidates))
-                                               w)))))))))
+                                               w :tab-width (widget-tab-width input))))))))))
