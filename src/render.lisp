@@ -39,23 +39,6 @@
                            (list 58 2 (tp:rgb-r u) (tp:rgb-g u) (tp:rgb-b u)))))))
     (format nil "~C[~{~A~^;~}m" #\Esc params)))
 
-(defun %emit-utf8 (string out)
-  (loop for ch across string
-        for code = (char-code ch)
-        do (cond ((< code #x80) (vector-push-extend code out))
-                 ((< code #x800)
-                  (vector-push-extend (logior #xc0 (ash code -6)) out)
-                  (vector-push-extend (logior #x80 (logand code #x3f)) out))
-                 ((< code #x10000)
-                  (vector-push-extend (logior #xe0 (ash code -12)) out)
-                  (vector-push-extend (logior #x80 (logand (ash code -6) #x3f)) out)
-                  (vector-push-extend (logior #x80 (logand code #x3f)) out))
-                 (t
-                  (vector-push-extend (logior #xf0 (ash code -18)) out)
-                  (vector-push-extend (logior #x80 (logand (ash code -12) #x3f)) out)
-                  (vector-push-extend (logior #x80 (logand (ash code -6) #x3f)) out)
-                  (vector-push-extend (logior #x80 (logand code #x3f)) out)))))
-
 (defun %seen-on-blanks-p (style)
   "True when STYLE shows on a blank cell in another way than by its background.
 Erasing (ECH) keeps the background only, so such a cell is written as a space."
@@ -63,9 +46,9 @@ Erasing (ECH) keeps the background only, so such a cell is written as a space."
       (tp:style-strikethrough style) (tp:style-hyperlink style)))
 
 (defun %render (old new full synchronized cursor)
-  (let ((out (make-array 256 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
+  (let ((out (make-string-output-stream))
         (style nil) (link nil) (px -1) (py -1))
-    (labels ((emit (s) (%emit-utf8 s out))
+    (labels ((emit (s) (write-string s out))
              (move (x y)
                (unless (and (= x px) (= y py))
                  (emit (format nil "~C[~D;~DH" #\Esc (1+ y) (1+ x))))
@@ -128,7 +111,7 @@ Erasing (ECH) keeps the background only, so such a cell is written as a space."
       (when cursor
         (emit (format nil "~C[~D;~DH~C[?25h" #\Esc (1+ (cdr cursor)) (1+ (car cursor)) #\Esc)))
       (when synchronized (emit (format nil "~C[?2026l" #\Esc)))
-      (coerce out '(simple-array (unsigned-byte 8) (*))))))
+      (encoding:encode-utf-8 (get-output-stream-string out)))))
 
 (defun render-full (canvas &key synchronized cursor)
   "Bytes that clear the screen and draw CANVAS. CURSOR is (x . y) to show the

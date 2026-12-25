@@ -4,6 +4,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("terminal-protocol" "bordeaux-threads"
+               (:version "encoding-protocol" "0.17.0")
                (:version "policy-protocol" "0.6.0")
                (:version "logic-protocol" "0.8.0")
                (:version "logic-backend-datalog" "0.8.0"))
@@ -20,7 +21,7 @@
   :in-order-to ((test-op (test-op "tui-protocol/tests" "tui-protocol/widgets/tests"))))
 
 (defsystem "tui-protocol/tests"
-  :depends-on ("tui-protocol" "terminal-backend-lisp" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
+  :depends-on ("tui-protocol" "encoding-protocol" "terminal-backend-lisp" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")

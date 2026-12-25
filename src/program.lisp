@@ -173,7 +173,7 @@ and a held ESC becomes the Escape key after it.")
     (multiple-value-bind (cols rows) (backend-start backend :alt-screen alt-screen :mouse mouse)
       (setf (tui-run-cols run) cols (tui-run-rows run) rows
             (tui-run-screen run) nil (tui-run-decoder run) (make-input-decoder)))
-    (backend-write backend (%utf8-octets (%setup-sequence alt-screen mouse)))))
+    (backend-write backend (encoding:encode-utf-8 (%setup-sequence alt-screen mouse)))))
 
 (defun %give-terminal-back (run)
   (when (shiftf (tui-run-held run) nil)
@@ -181,8 +181,8 @@ and a held ESC becomes the Escape key after it.")
     ;; error, and the backend must still be stopped.
     (handler-case
         (backend-write (tui-run-backend run)
-                       (%utf8-octets (%teardown-sequence (tui-run-alt-screen run)
-                                                         (tui-run-mouse run))))
+                       (encoding:encode-utf-8 (%teardown-sequence (tui-run-alt-screen run)
+                                                                  (tui-run-mouse run))))
       (error () nil))
     (backend-stop (tui-run-backend run))))
 
@@ -273,9 +273,3 @@ However the loop exits, the terminal is restored and TUI-END is called.
              (setf (tui-run-inbox run) (%next-messages run))))
       (unwind-protect (%give-terminal-back run)
         (when begun (%end-program run reason))))))
-
-(defun %utf8-octets (string)
-  (let ((out (make-array (length string) :element-type '(unsigned-byte 8)
-                                          :adjustable t :fill-pointer 0)))
-    (%emit-utf8 string out)
-    (coerce out '(simple-array (unsigned-byte 8) (*)))))
