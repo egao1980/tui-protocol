@@ -80,6 +80,18 @@
     (ok (= (length lines) (length kinds)))
     (ok (equal '(:title :border :header :border :row :border) kinds))))
 
+(deftest table-expands-tabs-from-the-cell-start
+  (let ((table (w:make-table :columns (list "A" (u "B" #\Tab "C")) :box :square
+                             :rows (list (list (u "a" #\Tab "b") "x") (list "c" "y")))))
+    (ok (equal '("┌───────────┬───────────┐"
+                 "│ A         │ B       C │"
+                 "├───────────┼───────────┤"
+                 "│ a       b │ x         │"
+                 "│ c         │ y         │"
+                 "└───────────┴───────────┘")
+               (w:table-lines table 40)))
+    (ok (equal (list (u "a" #\Tab "b") "x") (first (w:table-rows table))) "the cells keep the tab")))
+
 (deftest table-widget-view
   (let* ((tb (people))
          (canvas (draw tb 30 8)))

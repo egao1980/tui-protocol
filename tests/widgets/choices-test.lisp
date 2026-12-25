@@ -69,6 +69,12 @@
   (let ((l (select-list :items '("a-very-long-label"))))
     (ok (equal '("> a-ver…") (lines l 8 1)) "labels cut to W - 2")))
 
+(deftest select-list-truncates-tabs-as-drawn
+  (ok (equal (list (u "> ab    cd")) (lines (make-instance 'w:select-list :items (list (u "ab" #\Tab "cd")))
+                                            10 1)))
+  (ok (equal (list (u "> ab    …")) (lines (make-instance 'w:select-list :items (list (u "ab" #\Tab "cd")))
+                                           9 1))))
+
 (deftest select-list-e2e
   (let ((l (select-list :items *greek*)))
     (with-widget-tui (tui program l :cols 12 :rows 3 :quit-on '(w:select-event))

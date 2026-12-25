@@ -1,5 +1,5 @@
 (defpackage #:tui-protocol/widgets/tests
-  (:use #:cl #:rove)
+  (:use #:cl #:rove #:rove-fixtures)
   (:local-nicknames (#:tui #:tui-protocol) (#:tp #:terminal-protocol)
                     (#:w #:tui-protocol/widgets) (#:h #:tui-backend-terminal)
                     (#:tl #:terminal-backend-lisp)))
@@ -79,14 +79,27 @@
 
 (defun emulator () (make-instance 'tl:lisp-backend))
 
-(defmacro with-widget-tui ((tui program widget &key (cols 20) (rows 5) quit-on) &body body)
-  "Run WIDGET in a WIDGET-PROGRAM (bound to PROGRAM) on a headless COLS × ROWS
-emulator (bound to TUI). The program is stopped afterwards."
-  `(let* ((,program (w:make-widget-program ,widget :quit-on ,quit-on))
-          (,tui (h:make-headless-tui ,program :cols ,cols :rows ,rows
-                                              :terminal-backend (emulator))))
-     (unwind-protect (progn ,@body)
-       (when (h:tui-running-p ,tui) (ignore-errors (h:tui-stop ,tui))))))
+(deffixture start-widget-tui ()
+  "A function (widget &key cols rows quit-on) → (values tui program) that runs
+WIDGET in a WIDGET-PROGRAM on a headless COLS × ROWS emulator. The programs it
+started are stopped afterwards."
+  (let ((started '()))
+    (yield (lambda (widget &key (cols 20) (rows 5) quit-on)
+             (let* ((program (w:make-widget-program widget :quit-on quit-on))
+                    (tui (h:make-headless-tui program :cols cols :rows rows
+                                                      :terminal-backend (emulator))))
+               (push tui started)
+               (values tui program))))
+    (dolist (tui started)
+      (when (h:tui-running-p tui) (ignore-errors (h:tui-stop tui))))))
+
+(defmacro with-widget-tui ((tui program widget &rest keys &key cols rows quit-on) &body body)
+  "Run BODY with TUI and PROGRAM bound to START-WIDGET-TUI's values for WIDGET."
+  (declare (ignore cols rows quit-on))
+  (let ((start (gensym "START")))
+    `(with-fixture (,start start-widget-tui)
+       (multiple-value-bind (,tui ,program) (funcall ,start ,widget ,@keys)
+         ,@body))))
 
 (defun screen-is (tui expected &key (timeout 2))
   "Wait until the screen shows EXPECTED (rows after the given ones blank).

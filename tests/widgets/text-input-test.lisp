@@ -346,6 +346,36 @@ it was called with."
       (ok (equal '("@" "@s" "@sx" "@sr" "@s") (funcall calls))
           "a delete re-queries while open"))))
 
+(deftest text-input-completion-refresh
+  (let* ((files '())
+         (calls '())
+         (in (input :completion-function (lambda (token) (push token calls) files))))
+    (feed in "@s")
+    (ok (not (w:text-input-completing-p in)) "the list is not here yet")
+    (setf files '("@src/" "@sbom" "@spec") calls '())
+    (testing "a triggered token at the cursor opens the menu"
+      (ok (equal '("@src/" "@sbom" "@spec") (w:text-input-refresh-completion in)))
+      (ok (equal '("@s") calls) "one query")
+      (ok (eql 0 (w:text-input-completion-index in))))
+    (testing "an open menu is asked again and keeps the selected candidate"
+      (feed in (key :arrow-down))
+      (setf files '("@a" "@src/" "@sbom"))
+      (w:text-input-refresh-completion in)
+      (ok (eql 2 (w:text-input-completion-index in)))
+      (setf files '("@x"))
+      (w:text-input-refresh-completion in)
+      (ok (eql 0 (w:text-input-completion-index in)) "or starts at the first")
+      (setf files '())
+      (ok (null (w:text-input-refresh-completion in)))
+      (ok (not (w:text-input-completing-p in)) "nothing left: closed"))
+    (testing "anything else does nothing"
+      (setf files '("@src/") calls '())
+      (feed in " plain")
+      (ok (null (w:text-input-refresh-completion in)))
+      (ok (null calls))
+      (ok (null (w:text-input-refresh-completion (input :value "@s"))) "no function"))
+    (ok (string= "@s plain" (w:text-input-value in)) "the text is untouched")))
+
 (deftest text-input-completion-only-at-token-start
   (multiple-value-bind (fn calls) (file-completer)
     (let ((in (input :completion-function fn)))
@@ -405,6 +435,19 @@ it was called with."
     (ok (equal '("> 日本") (tui:canvas-lines canvas)))
     (ok (equal '((4 0) (5 0)) (inverse-cells canvas)) "both cells of the wide char")
     (ok (eq :wide (tp:cell-width (tui:canvas-cell canvas 4 0))))))
+
+(deftest text-input-view-tabs
+  (let ((in (input :prompt "> " :value (u "ab" #\Tab "c"))))
+    (ok (= 7 (w:text-input-cursor-column in)) "after a prompt of 2 the tab takes 4 cells")
+    (let ((canvas (draw in 12 2)))
+      (ok (equal '("> ab    c" "") (tui:canvas-lines canvas)))
+      (ok (equal '((9 0)) (inverse-cells canvas))))
+    (testing "the row breaks where the tab fills it"
+      (ok (equal '("> ab" "  c") (lines in 8 2)))))
+  (testing "Up keeps the display column"
+    (let ((in (input :prompt "" :value (u #\Tab "x" #\Newline "12345678"))))
+      (feed in (key :arrow-up))
+      (ok (equal '(0 1) (cursor in))))))
 
 (deftest text-input-view-placeholder
   (let* ((in (input :placeholder "Ask anything"))

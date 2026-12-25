@@ -4,7 +4,7 @@
 ;;; output goes to an emulator so the test can look at the screen.
 
 (defclass scripted-backend (tui:tui-backend)
-  ((input :initarg :input :accessor input)
+  ((input :initarg :input :initform '() :accessor input)
    (term :initarg :term :reader term)
    (started :initform nil :accessor started)
    (stopped :initform nil :accessor stopped)))
@@ -66,3 +66,181 @@
                    'simple-error))
       (ok (stopped backend))
       (ng (tp:terminal-mode term :bracketed-paste)))))
+
+(defclass ending (counter)
+  ((ends :initform '() :accessor ends :documentation "(reason model terminal-given-back-p), newest first.")
+   (backend :initarg :backend :reader ending-backend)))
+
+(defmethod tui:tui-update ((p ending) model (m tui:key-message))
+  (if (eq :x (tui:key-message-key m)) (error "boom") (call-next-method)))
+
+(defmethod tui:tui-end ((p ending) model reason)
+  (push (list reason model (stopped (ending-backend p))) (ends p)))
+
+(deftest tui-end-once-on-every-way-out
+  (with-emulator (term 20 4)
+    (flet ((run (&rest input)
+             (let* ((backend (make-instance 'scripted-backend :term term :input input))
+                    (program (make-instance 'ending :backend backend)))
+               (values (handler-case (tui:run-tui program :backend backend :alt-screen nil)
+                         (simple-error () :signalled))
+                       (ends program)))))
+      (testing "quit"
+        (multiple-value-bind (model ends) (run "++" "q")
+          (ok (eql 2 model))
+          (ok (equal '((:quit 2 t)) ends) "the terminal is given back first")))
+      (testing "end of input"
+        (multiple-value-bind (model ends) (run "+")
+          (ok (eql 1 model) "the model is still returned")
+          (ok (equal '((:input-end 1 t)) ends))))
+      (testing "an error"
+        (multiple-value-bind (model ends) (run "+" "x")
+          (ok (eq :signalled model))
+          (ok (equal '((:error 1 t)) ends)))))))
+
+(defclass bad-ending (ending) ())
+
+(defmethod tui:tui-end ((p bad-ending) model reason)
+  (declare (ignore model reason))
+  (error 'type-error :datum p :expected-type 'nil))
+
+(deftest an-error-in-tui-end
+  (with-emulator (term 20 4)
+    (flet ((run (&rest input)
+             (let ((backend (make-instance 'scripted-backend :term term :input input)))
+               (tui:run-tui (make-instance 'bad-ending :backend backend)
+                            :backend backend :alt-screen nil))))
+      (ok (signals (run "q") 'type-error))
+      (let ((warnings 0))
+        (ok (signals (handler-bind ((warning (lambda (c) (incf warnings) (muffle-warning c))))
+                       (run "x"))
+                     'simple-error)
+            "does not replace the error that ended the loop")
+        (ok (= 1 warnings) "and is reported as a warning")))))
+
+(defclass waiting-backend (scripted-backend)
+  ((lock :initform (bt2:make-lock) :reader lock)
+   (ready :initform (bt2:make-condition-variable) :reader ready)
+   (woken :initform nil :accessor woken)
+   (timeouts :initform '() :accessor timeouts))
+  (:documentation "Its read waits for BACKEND-WAKE, whatever the timeout (at most 10 s)."))
+
+(defmethod tui:backend-wake ((b waiting-backend))
+  (bt2:with-lock-held ((lock b))
+    (setf (woken b) t)
+    (bt2:condition-notify (ready b))))
+
+(defmethod tui:backend-read ((b waiting-backend) &key timeout)
+  ;; A function in INPUT is called for the string to hand out.
+  (push timeout (timeouts b))
+  (if (input b)
+      (let ((next (pop (input b))))
+        (octets (if (functionp next) (funcall next) next)))
+      (bt2:with-lock-held ((lock b))
+        (loop until (shiftf (woken b) nil)
+              do (unless (bt2:condition-wait (ready b) (lock b) :timeout 10)
+                   (error "not woken")))
+        (octets ""))))
+
+(defclass listening ()
+  ((commands :initarg :commands :initform '() :reader commands))
+  (:documentation "Its model is the list of messages, newest first; :STOP quits."))
+
+(defmethod tui:tui-init ((p listening)) (values '() (apply #'tui:batch (commands p))))
+
+(defmethod tui:tui-update ((p listening) model message)
+  (values (cons (if (tui:key-message-p message) (tui:key-message-key message) message) model)
+          (when (eq message :stop) :quit)))
+
+(defmethod tui:tui-view ((p listening) model canvas)
+  (declare (ignore model canvas)))
+
+(deftest tui-send-wakes-the-loop
+  (with-emulator (term 20 4)
+    (flet ((run (backend &rest commands)
+             (tui:run-tui (make-instance 'listening :commands commands)
+                          :backend backend :alt-screen nil)))
+      (testing "a read without a timeout returns when a message is sent"
+        (ok (equal '(:stop) (run (make-instance 'waiting-backend :term term)
+                                 (tui:task (lambda () :stop))))))
+      (testing "a tick far away does not lengthen the read"
+        (let ((backend (make-instance 'waiting-backend :term term)))
+          (run backend (tui:tick 60) (tui:task (lambda () :stop)))
+          (ok (every (lambda (timeout) (<= 0 timeout 0.05)) (timeouts backend)))))
+      (testing "a wake between the bytes of one key does not split it"
+        (flet ((send (message) (lambda () (tui:tui-send message) "")))
+          (ok (equal '(:stop :arrow-up :first)
+                     (run (make-instance 'waiting-backend
+                                         :term term :input (list (string #\Esc) (send :first)
+                                                                 "[A" (send :stop))))))))
+      (testing "the default does nothing"
+        (ok (null (tui:backend-wake (make-instance 'tui:tui-backend))))))))
+
+(defclass drawing (listening) ()
+  (:documentation "Draws the number of messages on every row."))
+
+(defmethod tui:tui-view ((p drawing) model canvas)
+  (dotimes (y (tui:canvas-rows canvas))
+    (tui:draw-text canvas 0 y (format nil "row ~D of ~D" (length model) (tui:canvas-cols canvas)))))
+
+(defclass counting-backend (scripted-backend)
+  ((starts :initform 0 :accessor starts) (stops :initform 0 :accessor stops)))
+
+(defmethod tui:backend-start :before ((b counting-backend) &key alt-screen mouse)
+  (declare (ignore alt-screen mouse))
+  (incf (starts b)))
+
+(defmethod tui:backend-stop :before ((b counting-backend)) (incf (stops b)))
+
+(deftest suspend-hands-the-terminal-over
+  (with-emulator (term 20 3)
+    (let* ((backend (make-instance 'scripted-backend :term term :input (list "x")))
+           (during '())
+           (after nil)
+           (child (lambda ()
+                    (setf during (list (stopped backend) (tp:terminal-mode term :bracketed-paste)))
+                    (setf (stopped backend) nil (started backend) nil)
+                    (tp:terminal-feed term (octets (format nil "~C[2J~C[Hchild was here" #\Esc #\Esc)))
+                    :edited))
+           (model (tui:run-tui
+                   (make-instance 'drawing
+                                  :commands (list (tui:suspend child)
+                                                  (tui:suspend (lambda ()
+                                                                 (setf after (started backend))
+                                                                 nil))))
+                   :backend backend :alt-screen nil)))
+      (ok (equal '(t nil) during) "stopped, modes off, while the function runs")
+      (ok after "started again after it")
+      (ok (equal '(:x :edited) model) "its value is a message, NIL is none")
+      (ok (equal '("row 2 of 20" "row 2 of 20" "row 2 of 20")
+                 (mapcar (lambda (line) (string-right-trim " " line))
+                         (getf (tp:terminal-snapshot term) :lines)))
+          "the next frame is drawn in full"))))
+
+(deftest suspend-size-change
+  (with-emulator (term 20 3)
+    (let ((model (tui:run-tui
+                  (make-instance 'listening
+                                 :commands (list (tui:suspend (lambda ()
+                                                                (tp:terminal-resize term 12 2)
+                                                                :back))))
+                  :backend (make-instance 'scripted-backend :term term) :alt-screen nil)))
+      (ok (eq :back (first model)))
+      (ok (tui:resize-message-p (second model)) "the program hears of the new size first")
+      (ok (= 12 (tui:resize-message-cols (second model))))
+      (ok (= 2 (length model)) "once"))))
+
+(deftest suspend-errors
+  (with-emulator (term 20 3)
+    (flet ((run (backend)
+             (tui:run-tui (make-instance 'listening
+                                         :commands (list (tui:suspend (lambda () (error "no editor")))))
+                          :backend backend :alt-screen nil)))
+      (testing "an error leaves the loop with the terminal given back once"
+        (let ((backend (make-instance 'counting-backend :term term)))
+          (ok (signals (run backend) 'simple-error))
+          (ok (equal '(1 1) (list (starts backend) (stops backend))))))
+      (testing "CONTINUE takes the terminal again"
+        (let ((backend (make-instance 'counting-backend :term term :input (list "a"))))
+          (ok (equal '(:a) (handler-bind ((simple-error #'continue)) (run backend))))
+          (ok (equal '(2 2) (list (starts backend) (stops backend)))))))))

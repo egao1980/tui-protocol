@@ -48,15 +48,40 @@ TEXT-RUN → a list of it, a list of runs → itself."
     (dolist (run (as-runs runs))
       (write-string (text-run-text run) out))))
 
-(defun runs-width (runs)
-  "Display width of RUNS in cells (TP:STRING-WIDTH: wide = 2, combining = 0)."
-  (loop for run in (as-runs runs) sum (tp:string-width (text-run-text run))))
+(defun runs-width (runs &key (column 0) (tab-width 8))
+  "The cells DRAW-RUNS gives RUNS from COLUMN of a canvas with TAB-WIDTH
+(TUI:TEXT-WIDTH: wide = 2, combining = 0, a tab reaches to the next stop)."
+  (let ((x column))
+    (dolist (run (as-runs runs) (- x column))
+      (incf x (tui:text-width (text-run-text run) :column x :tab-width tab-width)))))
 
 (defun draw-runs (canvas x y runs)
   "Draw RUNS on one row of CANVAS from X, each in its style, clipped like
 TUI:DRAW-TEXT. → the column after the text."
   (dolist (run (as-runs runs) x)
     (setf x (tui:draw-text canvas x y (text-run-text run) :style (text-run-style run)))))
+
+(defun expand-tabs (runs &key (column 0) (tab-width 8))
+  "RUNS with each tab as the spaces it takes when the text starts at COLUMN of
+a canvas with TAB-WIDTH; a newline starts again at COLUMN. For text measured
+at one column and drawn at another, or written to a stream."
+  (let ((x column))
+    (flet ((expand (text)
+             (with-output-to-string (s)
+               (loop for i from 0 below (length text)
+                     for ch = (char text i)
+                     for cells = (tui:text-width text :start i :end (1+ i)
+                                                      :column x :tab-width tab-width)
+                     do (if (char= ch #\Tab)
+                            (dotimes (k cells) (write-char #\Space s))
+                            (write-char ch s))
+                        (setf x (if (char= ch #\Newline) column (+ x cells)))))))
+      (let ((runs (as-runs runs)))
+        (if (notany (lambda (run) (find #\Tab (text-run-text run))) runs)
+            runs
+            (loop for run in runs
+                  collect (%make-text-run (expand (text-run-text run))
+                                          (text-run-style run))))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Clusters: a base character plus the zero-width characters after it.
@@ -79,26 +104,28 @@ TUI:DRAW-TEXT. → the column after the text."
     (loop while (and (> j 0) (%mark-p (char string j))) do (decf j))
     (max j 0)))
 
-(defun %fit-end (string start end limit)
-  "Largest cluster boundary E in [START, END] with width of STRING[START, E) ≤ LIMIT."
-  (let ((w 0) (i start))
+(defun %fit-end (string start end limit &key (column 0) (tab-width 8))
+  "Largest cluster boundary E in [START, END] with width of STRING[START, E) ≤
+LIMIT when START is drawn at COLUMN."
+  (let ((x column) (right (+ column limit)) (i start))
     (loop while (< i end)
           do (let* ((e (%cluster-end string i end))
-                    (cw (tp:string-width string :start i :end e)))
-               (when (> (+ w cw) limit) (return))
-               (incf w cw)
+                    (cw (tui:text-width string :start i :end e
+                                               :column x :tab-width tab-width)))
+               (when (> (+ x cw) right) (return))
+               (incf x cw)
                (setf i e)))
     i))
 
-(defun %break-ranges (string start end width &key (words t))
+(defun %break-ranges (string start end width &key (words t) (column 0) (tab-width 8))
   "Visual rows of the hard line STRING[START, END) at WIDTH cells, as a list of
-(row-start . row-end). WORDS NIL breaks by cells only (rule 3). An empty line
-is one empty row."
+(row-start . row-end); each row is drawn from COLUMN. WORDS NIL breaks by
+cells only (rule 3). An empty line is one empty row."
   (if (= start end)
       (list (cons start start))
       (let ((pos start) (rows '()))
         (loop while (< pos end)
-              do (let ((e (%fit-end string pos end width)))
+              do (let ((e (%fit-end string pos end width :column column :tab-width tab-width)))
                    (if (= e end)
                        (progn (push (cons pos end) rows) (setf pos end))
                        (let ((space (and words
@@ -109,8 +136,8 @@ is one empty row."
                          (if space
                              (progn (push (cons pos space) rows) (setf pos (1+ space)))
                              (progn (when (= e pos) (setf e (%cluster-end string pos end)))
-                                    (push (cons pos e) rows)
-                                    (setf pos e)))))))
+                               (push (cons pos e) rows)
+                               (setf pos e)))))))
         (nreverse rows))))
 
 (defun %slice (runs start end)
@@ -128,7 +155,7 @@ no empty runs."
                                       (text-run-style run)))
         do (incf pos len)))
 
-(defun wrap-runs (runs width)
+(defun wrap-runs (runs width &key (column 0) (tab-width 8))
   "Word-wrap RUNS into visual lines of at most WIDTH cells (an integer ≥ 1).
 → a list of lines, each a list of runs with the original styles.
 
@@ -139,6 +166,8 @@ no empty runs."
    that fits (a combining mark stays with its base; a wide character that
    does not fit moves to the next line). A line always takes at least one
    character.
+4. A tab takes the cells DRAW-RUNS gives it when every line is drawn from
+   COLUMN of a canvas with TAB-WIDTH.
 Runs are split at breaks, never merged; empty runs are left out."
   (check-type width (integer 1))
   (let* ((runs (as-runs runs))
@@ -148,25 +177,30 @@ Runs are split at breaks, never merged; empty runs are left out."
           for b = (or (position #\Newline s :start a) n)
           nconc (if (= a b)
                     (list '())
-                    (loop for (x . y) in (%break-ranges s a b width)
+                    (loop for (x . y) in (%break-ranges s a b width :column column
+                                                                    :tab-width tab-width)
                           collect (%slice runs x y)))
           while (< b n))))
 
-(defun truncate-runs (runs width &key (ellipsis "…"))
-  "RUNS cut to at most WIDTH cells. When cut, the result ends with ELLIPSIS
-(in the style of the last kept run) and the whole is still ≤ WIDTH."
+(defun truncate-runs (runs width &key (ellipsis "…") (column 0) (tab-width 8))
+  "RUNS cut to at most WIDTH cells, drawn from COLUMN of a canvas with
+TAB-WIDTH. When cut, the result ends with ELLIPSIS (in the style of the last
+kept run) and the whole is still ≤ WIDTH."
   (check-type width (integer 0))
   (check-type ellipsis string)
   (let ((runs (as-runs runs)))
-    (if (<= (runs-width runs) width)
+    (if (<= (runs-width runs :column column :tab-width tab-width) width)
         runs
         (let* ((s (runs-string runs))
                (n (length s))
                (ew (tp:string-width ellipsis)))
-          (if (<= ew width)
-              (let* ((kept (%slice runs 0 (%fit-end s 0 n (- width ew))))
-                     (style (text-run-style (or (car (last kept)) (first runs)))))
-                (if (zerop (length ellipsis))
-                    kept
-                    (append kept (list (%make-text-run ellipsis style)))))
-              (%slice runs 0 (%fit-end s 0 n width)))))))
+          (flet ((fit (limit)
+                   (%slice runs 0 (%fit-end s 0 n limit :column column
+                                                        :tab-width tab-width))))
+            (if (<= ew width)
+                (let* ((kept (fit (- width ew)))
+                       (style (text-run-style (or (car (last kept)) (first runs)))))
+                  (if (zerop (length ellipsis))
+                      kept
+                      (append kept (list (%make-text-run ellipsis style)))))
+                (fit width)))))))

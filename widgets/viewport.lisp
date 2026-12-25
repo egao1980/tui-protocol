@@ -28,7 +28,7 @@
           :documentation "Logical lines, each a list of runs.")
    (offset :initform 0 :type (integer 0))
    (rows :initform nil
-         :documentation "Cache (width wrap . visual-row-vector); NIL after a change."))
+         :documentation "Cache ((width tab-width wrap) . visual-row-vector); NIL after a change."))
   (:documentation "Scrollable lines with word wrap and follow-tail.
 :LINES takes strings (split at newlines) or run lists."))
 
@@ -46,17 +46,20 @@
     (setf (slot-value viewport 'rows) nil)))
 
 (defun %rows (viewport)
-  "Visual rows at WIDGET-WIDTH, cached until the content, width or wrap changes."
-  (let ((width (max 1 (widget-width viewport)))
-        (wrap (viewport-wrap-p viewport))
-        (cache (slot-value viewport 'rows)))
-    (if (and cache (eql (first cache) width) (eq (second cache) wrap))
-        (cddr cache)
+  "Visual rows at WIDGET-WIDTH, cached until the content, width, tab width or
+wrap changes."
+  (let* ((width (max 1 (widget-width viewport)))
+         (tab-width (widget-tab-width viewport))
+         (wrap (viewport-wrap-p viewport))
+         (key (list width tab-width wrap))
+         (cache (slot-value viewport 'rows)))
+    (if (and cache (equal (car cache) key))
+        (cdr cache)
         (let ((rows (coerce (loop for line across (slot-value viewport 'lines)
-                                  if wrap append (wrap-runs line width)
+                                  if wrap append (wrap-runs line width :tab-width tab-width)
                                     else collect line)
                             'vector)))
-          (setf (slot-value viewport 'rows) (list* width wrap rows))
+          (setf (slot-value viewport 'rows) (cons key rows))
           rows))))
 
 (defun viewport-row-count (viewport)

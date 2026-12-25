@@ -121,6 +121,19 @@ the terminal (controls.lisp). → the column after the text."
                           (t (put-narrow (string ch)))))))))
     x))
 
+(defun text-width (string &key (start 0) end (column 0) (tab-width 8))
+  "The cells DRAW-TEXT gives STRING[START, END) when it starts at COLUMN of a
+canvas with TAB-WIDTH: a tab reaches to the next tab stop, any other control
+takes one cell, a wide character two, a combining mark none."
+  (let ((x column))
+    (loop for i from start below (or end (length string))
+          for ch = (char string i)
+          do (setf x (ecase (control-char-action ch)
+                       (:draw (+ x (tp:char-width ch)))
+                       (:replace (1+ x))
+                       (:expand-tab (* tab-width (1+ (floor x tab-width)))))))
+    (- x column)))
+
 (defparameter +box-light+ '(#\┌ #\─ #\┐ #\│ #\└ #\┘))
 
 (defun draw-box (canvas x y w h &key (style tp:+default-style+) title)
