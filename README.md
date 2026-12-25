@@ -23,7 +23,7 @@ Full-screen terminal programs for [cl-stack](https://github.com/egao1980/cl-stac
 | Control characters | Never reach the terminal. A tab erases up to the next tab stop (`make-canvas … :tab-width`, default 8). Every other C0 control, DEL and C1 control (ESC, CR, BS, NEL, CSI, …) shows as U+FFFD (`+control-replacement+`), so text can't inject escape sequences. The class → action table is the policy-protocol policy `*control-char-policy*`; `control-char-action`, `control-class-decision` explain it. |
 | `render-diff` / `render-full` | Canvas → VT bytes: only changed cells, minimal SGR and cursor moves, ECH for blank runs, OSC 8 links, optional DEC 2026 synchronized output |
 | `decode-input` | Terminal bytes → `key-message` / `mouse-message` / `paste-message` / `focus-message`. Covers legacy and xterm-modified keys, SS3, CSI-u, `modifyOtherKeys`, SGR and X10 mouse, and bracketed paste. Partial sequences are held across reads; `flush-input` releases a lone ESC. |
-| `run-tui` | The loop: draw, read, decode, update. Commands are `:quit`, `(tick s)`, `(task fn)` (runs off-thread, and its result comes back as a message) and `(batch …)`. `tui-send` works from any thread. The terminal is restored even when `tui-update` signals, then `tui-end` tells the program why the loop ended. |
+| `run-tui` | The loop: draw, read, decode, update. Commands are `:quit`, `(tick s)`, `(task fn)` (runs off-thread, and its result comes back as a message) and `(batch …)`. `tui-send` works from any thread and calls `backend-wake`, so a backend that implements it handles the message at once. The terminal is restored even when `tui-update` signals, then `tui-end` tells the program why the loop ended. |
 
 Backends supply the bytes: `tui-backend-terminal` (headless, on any `terminal-protocol` emulator) and `tui-backend-tty` (a real terminal).
 
@@ -79,6 +79,7 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 
 - Widgets measure a tab as it is drawn (#14): `runs-width`, `wrap-runs` and `truncate-runs` take `:column` (default 0) and `:tab-width` (default 8). The viewport, lists, dialogs, text input, status line and table cells use them.
 - `tui-end (program model reason)` is called once when `run-tui` is over (#13). `reason` is `:quit`, `:input-end` or `:error`. The terminal is already given back.
+- `tui-send` wakes the loop through the new `backend-wake (backend)` (#12; default: nothing, the loop polls). A pending tick no longer delays sent messages or the Escape key past 50 ms.
 - New: `text-width`; in the widgets `expand-tabs` and `widget-tab-width`.
 
 ### 0.4.0

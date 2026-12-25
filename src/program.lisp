@@ -59,7 +59,18 @@ focus). → (values cols rows)."))
 (defgeneric backend-stop (backend)
   (:documentation "Give the terminal back exactly as it was."))
 (defgeneric backend-read (backend &key timeout)
-  (:documentation "→ octets the terminal sent, empty on timeout, NIL when input is gone."))
+  (:documentation "→ octets the terminal sent, empty on timeout or after
+BACKEND-WAKE, NIL when input is gone."))
+
+(defgeneric backend-wake (backend)
+  (:documentation "Make the current BACKEND-READ return early (empty), or the
+next one when none is running: a wake is never lost, and several may count as
+one. TUI-SEND calls it, from any thread and at any time, also when BACKEND is
+not started (then it does nothing). Default: nothing, so that a sent message
+waits for the read's timeout (at most 50 ms).")
+  (:method (backend)
+    (declare (ignore backend))
+    nil))
 (defgeneric backend-write (backend octets))
 (defgeneric backend-size (backend)
   (:documentation "→ (values cols rows), current."))
@@ -87,6 +98,7 @@ focus). → (values cols rows)."))
   program backend alt-screen mouse
   (model nil) (screen nil) (cols 80) (rows 24)
   (decoder (make-input-decoder))
+  (input-time 0)                        ; internal real time of the last input
   (queue '()) (lock (bt2:make-lock :name "tui-queue"))
   (timers '())                          ; (due-internal-time . seconds)
   (quit nil))                           ; why the loop ends: NIL, :QUIT or :INPUT-END
@@ -94,9 +106,10 @@ focus). → (values cols rows)."))
 (defvar *tui* nil "The running TUI, inside TUI-UPDATE / TUI-VIEW and tasks it starts.")
 
 (defun tui-send (message &optional (run *tui*))
-  "Queue MESSAGE for the running TUI (safe from any thread)."
+  "Queue MESSAGE for the running TUI and wake its loop (safe from any thread)."
   (bt2:with-lock-held ((tui-run-lock run))
     (setf (tui-run-queue run) (append (tui-run-queue run) (list message))))
+  (backend-wake (tui-run-backend run))
   message)
 
 (defun %run-command (run command)
@@ -128,12 +141,17 @@ focus). → (values cols rows)."))
                      (tui-run-timers run)))
     (nreverse due)))
 
+(defconstant +poll-seconds+ 0.05
+  "Longest read: a backend without BACKEND-WAKE sees sent messages this often,
+and a held ESC becomes the Escape key after it.")
+
 (defun %next-timeout (run)
-  (let ((timers (tui-run-timers run)))
-    (if timers
-        (max 0 (/ (- (reduce #'min timers :key #'car) (get-internal-real-time))
-                  internal-time-units-per-second))
-        0.05)))
+  "Seconds to the next tick, at most +POLL-SECONDS+."
+  (loop with now = (get-internal-real-time)
+        with timeout = +poll-seconds+
+        for (due) in (tui-run-timers run)
+        do (setf timeout (min timeout (max 0 (/ (- due now) internal-time-units-per-second))))
+        finally (return timeout)))
 
 (defun %take-terminal (run)
   (let ((alt-screen (tui-run-alt-screen run)) (mouse (tui-run-mouse run))
@@ -159,21 +177,34 @@ focus). → (values cols rows)."))
                    (render-diff (tui-run-screen run) canvas :synchronized synchronized))
     (setf (tui-run-screen run) canvas)))
 
+(defun %read-messages (run)
+  "Wait for input, a wake or the next tick. → (values key-and-other-input
+sent), two lists of messages."
+  (let ((input (backend-read (tui-run-backend run) :timeout (%next-timeout run)))
+        (sent (bt2:with-lock-held ((tui-run-lock run))
+                (shiftf (tui-run-queue run) '())))
+        (decoder (tui-run-decoder run))
+        (now (get-internal-real-time)))
+    (values (cond ((null input) (setf (tui-run-quit run) :input-end) '())
+                  ((plusp (length input))
+                   (setf (tui-run-input-time run) now)
+                   (decode-input decoder input))
+                  ;; A read cut short by a wake is no timeout: the rest of a
+                  ;; key may still come.
+                  ((or (null sent)
+                       (>= (- now (tui-run-input-time run))
+                           (* +poll-seconds+ internal-time-units-per-second)))
+                   (flush-input decoder)))
+            sent)))
+
 (defun %next-messages (run)
-  "Wait for input or the next tick. → the messages to handle: a size change,
-input, ticks, sent messages."
-  (let* ((backend (tui-run-backend run))
-         (input (backend-read backend :timeout (%next-timeout run)))
-         (messages (cond ((null input) (setf (tui-run-quit run) :input-end) '())
-                         ((plusp (length input)) (decode-input (tui-run-decoder run) input))
-                         (t (flush-input (tui-run-decoder run))))))
-    (multiple-value-bind (cols rows) (backend-size backend)
+  "→ the messages to handle next: a size change, input, ticks, sent messages."
+  (multiple-value-bind (messages sent) (%read-messages run)
+    (multiple-value-bind (cols rows) (backend-size (tui-run-backend run))
       (unless (and (= cols (tui-run-cols run)) (= rows (tui-run-rows run)))
         (setf (tui-run-cols run) cols (tui-run-rows run) rows (tui-run-screen run) nil)
         (push (make-resize-message :cols cols :rows rows) messages)))
-    (append messages (%due-ticks run)
-            (bt2:with-lock-held ((tui-run-lock run))
-              (shiftf (tui-run-queue run) '())))))
+    (append messages (%due-ticks run) sent)))
 
 (defun %end-program (run reason)
   "TUI-END; after :ERROR its own errors only warn."

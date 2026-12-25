@@ -4,7 +4,7 @@
 ;;; output goes to an emulator so the test can look at the screen.
 
 (defclass scripted-backend (tui:tui-backend)
-  ((input :initarg :input :accessor input)
+  ((input :initarg :input :initform '() :accessor input)
    (term :initarg :term :reader term)
    (started :initform nil :accessor started)
    (stopped :initform nil :accessor stopped)))
@@ -117,3 +117,61 @@
                      'simple-error)
             "does not replace the error that ended the loop")
         (ok (= 1 warnings) "and is reported as a warning")))))
+
+(defclass waiting-backend (scripted-backend)
+  ((lock :initform (bt2:make-lock) :reader lock)
+   (ready :initform (bt2:make-condition-variable) :reader ready)
+   (woken :initform nil :accessor woken)
+   (timeouts :initform '() :accessor timeouts))
+  (:documentation "Its read waits for BACKEND-WAKE, whatever the timeout (at most 10 s)."))
+
+(defmethod tui:backend-wake ((b waiting-backend))
+  (bt2:with-lock-held ((lock b))
+    (setf (woken b) t)
+    (bt2:condition-notify (ready b))))
+
+(defmethod tui:backend-read ((b waiting-backend) &key timeout)
+  ;; A function in INPUT is called for the string to hand out.
+  (push timeout (timeouts b))
+  (if (input b)
+      (let ((next (pop (input b))))
+        (octets (if (functionp next) (funcall next) next)))
+      (bt2:with-lock-held ((lock b))
+        (loop until (shiftf (woken b) nil)
+              do (unless (bt2:condition-wait (ready b) (lock b) :timeout 10)
+                   (error "not woken")))
+        (octets ""))))
+
+(defclass listening ()
+  ((commands :initarg :commands :initform '() :reader commands))
+  (:documentation "Its model is the list of messages, newest first; :STOP quits."))
+
+(defmethod tui:tui-init ((p listening)) (values '() (apply #'tui:batch (commands p))))
+
+(defmethod tui:tui-update ((p listening) model message)
+  (values (cons (if (tui:key-message-p message) (tui:key-message-key message) message) model)
+          (when (eq message :stop) :quit)))
+
+(defmethod tui:tui-view ((p listening) model canvas)
+  (declare (ignore model canvas)))
+
+(deftest tui-send-wakes-the-loop
+  (with-emulator (term 20 4)
+    (flet ((run (backend &rest commands)
+             (tui:run-tui (make-instance 'listening :commands commands)
+                          :backend backend :alt-screen nil)))
+      (testing "a read without a timeout returns when a message is sent"
+        (ok (equal '(:stop) (run (make-instance 'waiting-backend :term term)
+                                 (tui:task (lambda () :stop))))))
+      (testing "a tick far away does not lengthen the read"
+        (let ((backend (make-instance 'waiting-backend :term term)))
+          (run backend (tui:tick 60) (tui:task (lambda () :stop)))
+          (ok (every (lambda (timeout) (<= 0 timeout 0.05)) (timeouts backend)))))
+      (testing "a wake between the bytes of one key does not split it"
+        (flet ((send (message) (lambda () (tui:tui-send message) "")))
+          (ok (equal '(:stop :arrow-up :first)
+                     (run (make-instance 'waiting-backend
+                                         :term term :input (list (string #\Esc) (send :first)
+                                                                 "[A" (send :stop))))))))
+      (testing "the default does nothing"
+        (ok (null (tui:backend-wake (make-instance 'tui:tui-backend))))))))
