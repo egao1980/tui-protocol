@@ -56,6 +56,55 @@
     (ok (search (format nil "~C[?2026h" #\Esc) bytes))
     (ok (search (format nil "~C[1;3H~C[?25h" #\Esc #\Esc) bytes))))
 
+(deftest blank-cells-keep-their-attributes
+  (dolist (key '(:inverse :underline :overline :strikethrough :hyperlink))
+    (let* ((style (tp:make-style key (case key
+                                       (:hyperlink "http://a.example")
+                                       (:underline :single)
+                                       (t t))))
+           (canvas (tui:make-canvas 10 2))
+           (old (tui:make-canvas 10 2)))
+      (tui:fill-rect canvas 0 0 10 1 :style style)
+      (tui:draw-text canvas 0 0 "ab" :style style)
+      (tui:draw-text canvas 0 1 "next")
+      (dolist (bytes (list (tui:render-full canvas) (tui:render-diff old canvas)))
+        (with-emulator (term 10 2)
+          (tp:terminal-feed term bytes)
+          (let ((cells (getf (tp:terminal-snapshot term) :cells)))
+            (ok (every (lambda (cell) (equalp style (tp:cell-style cell))) (aref cells 0))
+                (format nil "~(~A~) up to the last column" key))
+            (ok (string= "n" (tp:cell-text (aref (aref cells 1) 0))))))))))
+
+(defun rendered-as-drawn-p (canvas)
+  (with-emulator (term (tui:canvas-cols canvas) (tui:canvas-rows canvas))
+    (tp:terminal-feed term (tui:render-full canvas))
+    (screen-matches-canvas-p term canvas)))
+
+(deftest no-half-of-a-wide-character
+  (testing "a sub-canvas over wide text, at both edges"
+    (let ((canvas (tui:make-canvas 12 1)))
+      (tui:draw-text canvas 0 0 "日本語日本語")
+      (tui:draw-text (tui:sub-canvas canvas 3 0 4 1) 0 0 "|ab|")
+      (ok (equal '("日 |ab| 本語") (tui:canvas-lines canvas)))
+      (ok (rendered-as-drawn-p canvas))))
+  (testing "wide text that starts left of the canvas"
+    (let ((canvas (tui:make-canvas 6 1)))
+      (ok (= 3 (tui:draw-text canvas -1 0 "日本")))
+      (ok (equal '(" 本") (tui:canvas-lines canvas)))
+      (ok (rendered-as-drawn-p canvas))))
+  (testing "a mark after a cut character has nothing to join"
+    (let ((canvas (tui:make-canvas 3 1)))
+      (tui:draw-text canvas 2 0 (format nil "日~C" (code-char #x301)))
+      (ok (equal '("") (tui:canvas-lines canvas)))
+      (ok (rendered-as-drawn-p canvas)))))
+
+(deftest sub-canvas-left-of-its-parent
+  (let ((view (tui:sub-canvas (tui:make-canvas 10 5) -2 -1 5 3)))
+    (ok (equal '(3 2) (list (tui:canvas-cols view) (tui:canvas-rows view)))
+        "the part outside the canvas is gone"))
+  (let ((view (tui:sub-canvas (tui:make-canvas 10 5) -8 0 5 3)))
+    (ok (zerop (tui:canvas-cols view)))))
+
 ;;; Control characters in text: the emulator's screen equals the canvas, and
 ;;; no byte of the text reaches the terminal as a control.
 
