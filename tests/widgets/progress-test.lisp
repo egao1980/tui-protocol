@@ -27,12 +27,13 @@
 
 (defun meter-of (c)
   (destructuring-bind (&key n total elapsed ncols prefix ascii unit unit-scale rate postfix
-                            unit-divisor initial &allow-other-keys) c
+                         unit-divisor initial bar-format &allow-other-keys) c
     (values (w:format-meter n total (float elapsed 1d0)
                             :ncols ncols :prefix (or prefix "") :ascii ascii
                             :unit (or unit "it") :unit-scale unit-scale
                             :rate (and rate (float rate 1d0)) :postfix postfix
-                            :unit-divisor (or unit-divisor 1000) :initial (or initial 0)))))
+                            :unit-divisor (or unit-divisor 1000) :initial (or initial 0)
+                            :bar-format bar-format))))
 
 (deftest tqdm-format-meter-parity
   (let ((cases (fixture-section "tqdm-meter.sexp" :meter)))
@@ -55,6 +56,25 @@
   (multiple-value-bind (line start) (w:format-meter 5 nil 1)
     (ok (string= "5it [00:01,  5.00it/s]" line))
     (ok (null start) "no bar without a total")))
+
+(deftest bar-format-position-and-errors
+  (flet ((meter (format &rest keys)
+           (multiple-value-list (apply #'w:format-meter 5 10 1 :bar-format format keys))))
+    (ok (equal '("go [██  ] {5}" 4 8) (meter "{desc} [{bar:4}] {{{n}}}" :prefix "go")))
+    (ok (equal '("a██" 1 3) (meter "a{bar:8}b" :ncols 3)) "cut to NCOLS")
+    (ok (equal '("5" nil nil) (meter "{n}")) "no bar")
+    (ok (equal "?/? " (w:format-meter 5 nil 0 :bar-format "{total}/{rate:.2f} ")) "unknown numbers")
+    (dolist (bad '("{nope}" "{n" "n}" "{n:%Y}" "{desc:.2f}" "{n:.f}" "{bar:wide}"))
+      (ok (signals (meter bad) 'w:meter-format-error) bad))
+    (ok (equal '("5 <eta> █████     " 8 18)
+               (handler-bind ((w:meter-format-error
+                                (lambda (c)
+                                  (use-value (format nil "<~A>" (w:meter-format-error-field c)) c))))
+                 (meter "{n} {eta} {bar}")))
+        "USE-VALUE"))
+  (let ((bar (make-instance 'w:progress-bar :total 4 :n 1 :clock (fake-clock)
+                                            :bar-format "{n}/{total} {bar}|")))
+    (ok (equal '("1/4 █▊     |") (lines bar 12 1)) "the widget fills the row")))
 
 ;;; ------------------------------------------------------------------
 ;;; On a stream
