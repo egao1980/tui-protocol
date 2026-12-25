@@ -66,3 +66,54 @@
                    'simple-error))
       (ok (stopped backend))
       (ng (tp:terminal-mode term :bracketed-paste)))))
+
+(defclass ending (counter)
+  ((ends :initform '() :accessor ends :documentation "(reason model terminal-given-back-p), newest first.")
+   (backend :initarg :backend :reader ending-backend)))
+
+(defmethod tui:tui-update ((p ending) model (m tui:key-message))
+  (if (eq :x (tui:key-message-key m)) (error "boom") (call-next-method)))
+
+(defmethod tui:tui-end ((p ending) model reason)
+  (push (list reason model (stopped (ending-backend p))) (ends p)))
+
+(deftest tui-end-once-on-every-way-out
+  (with-emulator (term 20 4)
+    (flet ((run (&rest input)
+             (let* ((backend (make-instance 'scripted-backend :term term :input input))
+                    (program (make-instance 'ending :backend backend)))
+               (values (handler-case (tui:run-tui program :backend backend :alt-screen nil)
+                         (simple-error () :signalled))
+                       (ends program)))))
+      (testing "quit"
+        (multiple-value-bind (model ends) (run "++" "q")
+          (ok (eql 2 model))
+          (ok (equal '((:quit 2 t)) ends) "the terminal is given back first")))
+      (testing "end of input"
+        (multiple-value-bind (model ends) (run "+")
+          (ok (eql 1 model) "the model is still returned")
+          (ok (equal '((:input-end 1 t)) ends))))
+      (testing "an error"
+        (multiple-value-bind (model ends) (run "+" "x")
+          (ok (eq :signalled model))
+          (ok (equal '((:error 1 t)) ends)))))))
+
+(defclass bad-ending (ending) ())
+
+(defmethod tui:tui-end ((p bad-ending) model reason)
+  (declare (ignore model reason))
+  (error 'type-error :datum p :expected-type 'nil))
+
+(deftest an-error-in-tui-end
+  (with-emulator (term 20 4)
+    (flet ((run (&rest input)
+             (let ((backend (make-instance 'scripted-backend :term term :input input)))
+               (tui:run-tui (make-instance 'bad-ending :backend backend)
+                            :backend backend :alt-screen nil))))
+      (ok (signals (run "q") 'type-error))
+      (let ((warnings 0))
+        (ok (signals (handler-bind ((warning (lambda (c) (incf warnings) (muffle-warning c))))
+                       (run "x"))
+                     'simple-error)
+            "does not replace the error that ended the loop")
+        (ok (= 1 warnings) "and is reported as a warning")))))
