@@ -37,8 +37,9 @@ becomes a warning, so that it does not hide the first one.")
   (list :tick seconds))
 
 (defun task (function)
-  "Command: call FUNCTION on another thread; a non-NIL return value is sent
-back as a message."
+  "Command: call FUNCTION on another thread; a non-NIL return value is sent back
+as a message. An error in FUNCTION is signalled by RUN-TUI, as one in TUI-UPDATE
+is; handle it in FUNCTION to go on."
   (check-type function function)
   (list :task function))
 
@@ -124,6 +125,10 @@ waits for the read's timeout (at most 50 ms).")
   (backend-wake (tui-run-backend run))
   message)
 
+(defstruct task-failure
+  "What a task that failed sends: the loop signals CONDITION."
+  condition)
+
 (defun %run-command (run command)
   (cond ((null command))
         ((eq command :quit) (setf (tui-run-quit run) :quit))
@@ -135,13 +140,21 @@ waits for the read's timeout (at most 50 ms).")
         ((eq (first command) :task)
          (let ((function (second command)))
            (bt2:make-thread (lambda ()
-                              (let ((result (let ((*tui* run)) (funcall function))))
+                              (let ((result (handler-case (let ((*tui* run)) (funcall function))
+                                              (serious-condition (c) (make-task-failure :condition c)))))
                                 (when result (tui-send result run))))
                             :name "tui-task")))
         ((eq (first command) :suspend) (%suspend run (second command)))
         ((eq (first command) :batch)
          (dolist (c (rest command)) (%run-command run c)))
         (t (error 'type-error :datum command :expected-type 'tui-command))))
+
+(defun %handle-message (run message)
+  (when (task-failure-p message) (error (task-failure-condition message)))
+  (multiple-value-bind (model command)
+      (tui-update (tui-run-program run) (tui-run-model run) message)
+    (setf (tui-run-model run) model)
+    (%run-command run command)))
 
 (defun %due-ticks (run)
   (let ((now (get-internal-real-time)) (due '()))
@@ -262,10 +275,7 @@ However the loop exits, the terminal is restored and TUI-END is called.
              (%run-command run command))
            (loop
              (loop while (tui-run-inbox run)
-                   do (multiple-value-bind (model command)
-                          (tui-update program (tui-run-model run) (pop (tui-run-inbox run)))
-                        (setf (tui-run-model run) model)
-                        (%run-command run command)))
+                   do (%handle-message run (pop (tui-run-inbox run))))
              (%draw run synchronized)
              (when (tui-run-quit run)
                (setf reason (tui-run-quit run))

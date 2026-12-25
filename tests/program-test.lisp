@@ -98,6 +98,27 @@
           (ok (eq :signalled model))
           (ok (equal '((:error 1 t)) ends)))))))
 
+(define-condition task-trouble (error) ())
+
+(defclass task-starter (ending) ())
+
+(defmethod tui:tui-init ((p task-starter))
+  (values 0 (tui:task (lambda () (error 'task-trouble)))))
+
+(deftest an-error-in-a-task
+  (with-emulator (term 20 4)
+    (let* ((backend (make-instance 'waiting-backend :term term))
+           (program (make-instance 'task-starter :backend backend))
+           (caller (bt2:current-thread)) (thread nil))
+      (ok (signals (handler-bind ((task-trouble
+                                    (lambda (c) (declare (ignore c))
+                                      (setf thread (bt2:current-thread)))))
+                     (tui:run-tui program :backend backend :alt-screen nil))
+                   'task-trouble)
+          "reaches the caller of RUN-TUI")
+      (ok (eq caller thread) "on the loop's thread")
+      (ok (equal '((:error 0 t)) (ends program)) "TUI-END hears of it, the terminal is back"))))
+
 (defclass bad-ending (ending) ())
 
 (defmethod tui:tui-end ((p bad-ending) model reason)
