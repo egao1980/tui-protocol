@@ -100,6 +100,19 @@
   (ok (equal (list (u "ab" #\Tab "cd"))
              (mapcar #'w:runs-string (w:wrap-runs (u "ab" #\Tab "cd") 6 :tab-width 4)))))
 
+(deftest wrap-runs-by-cells
+  (flet ((texts (runs width &rest keys)
+           (mapcar #'w:runs-string (apply #'w:wrap-runs runs width :words nil keys))))
+    (ok (equal '("ab c" "d  e" "f") (texts "ab cd  ef" 4)) "no break at a space, none is dropped")
+    (ok (equal '("ab" "" "cd") (texts (format nil "ab~%~%cd") 4)))
+    (ok (equal '("a日" "本") (texts "a日本" 4)) "a wide character stays whole")
+    (ok (equal (list (format nil "a~C" #\Tab) "b") (texts (format nil "a~Cb" #\Tab) 4 :tab-width 4))))
+  (let ((lines (w:wrap-runs (list (w:text-run "abc" :bold t) (w:text-run "def")) 4 :words nil)))
+    (ok (equal '(("abc" "d") ("ef"))
+               (mapcar (lambda (line) (mapcar #'w:text-run-text line)) lines))
+        "runs keep their styles")
+    (ok (tp:style-bold (w:text-run-style (first (first lines)))))))
+
 (deftest truncate-runs-with-tabs
   (flet ((cut (width &rest keys)
            (w:runs-string (apply #'w:truncate-runs (u "ab" #\Tab "cdef") width keys))))

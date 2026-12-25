@@ -155,8 +155,8 @@ no empty runs."
                                       (text-run-style run)))
         do (incf pos len)))
 
-(defun wrap-runs (runs width &key (column 0) (tab-width 8))
-  "Word-wrap RUNS into visual lines of at most WIDTH cells (an integer ≥ 1).
+(defun wrap-runs (runs width &key (words t) (column 0) (tab-width 8))
+  "Wrap RUNS into visual lines of at most WIDTH cells (an integer ≥ 1).
 → a list of lines, each a list of runs with the original styles.
 
 1. #\\Newline splits hard lines; an empty hard line is one empty line ().
@@ -168,6 +168,7 @@ no empty runs."
    character.
 4. A tab takes the cells DRAW-RUNS gives it when every line is drawn from
    COLUMN of a canvas with TAB-WIDTH.
+WORDS NIL leaves out rule 2: every line is filled and all spaces stay (code).
 Runs are split at breaks, never merged; empty runs are left out."
   (check-type width (integer 1))
   (let* ((runs (as-runs runs))
@@ -177,7 +178,7 @@ Runs are split at breaks, never merged; empty runs are left out."
           for b = (or (position #\Newline s :start a) n)
           nconc (if (= a b)
                     (list '())
-                    (loop for (x . y) in (%break-ranges s a b width :column column
+                    (loop for (x . y) in (%break-ranges s a b width :words words :column column
                                                                     :tab-width tab-width)
                           collect (%slice runs x y)))
           while (< b n))))
