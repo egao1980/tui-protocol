@@ -1,5 +1,5 @@
 (defsystem "tui-protocol"
-  :version "0.8.0"
+  :version "0.8.1"
   :description "CLOS terminal user interface protocol for cl-stack: init/update/view over a canvas of terminal-protocol cells, diff renderer, input decoder"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -35,7 +35,7 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "tui-protocol/widgets"
-  :version "0.8.0"
+  :version "0.8.1"
   :description "Widgets for tui-protocol programs: multi-line text input, scrolling viewport, select list, confirm dialog, spinner, status line, styled text runs, progress bars (tqdm format), tables (rich.table layout)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -54,7 +54,8 @@
   :in-order-to ((test-op (test-op "tui-protocol/widgets/tests"))))
 
 (defsystem "tui-protocol/widgets/tests"
-  :depends-on ("tui-protocol/widgets" "tui-backend-terminal" "terminal-backend-lisp" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
+  ;; The widgets on a running terminal: tui-backend-terminal/widgets/tests.
+  :depends-on ("tui-protocol/widgets" "terminal-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests/widgets"
   :serial t
   :components ((:file "package")
@@ -71,5 +72,5 @@
                (:file "progress-test")
                (:file "table-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))

@@ -75,19 +75,6 @@
   (ok (equal (list (u "> ab    …")) (lines (make-instance 'w:select-list :items (list (u "ab" #\Tab "cd")))
                                            9 1))))
 
-(deftest select-list-e2e
-  (let ((l (select-list :items *greek*)))
-    (with-widget-tui (tui program l :cols 12 :rows 3 :quit-on '(w:select-event))
-      (ok (screen-is tui '("> alpha" "  beta" "  gamma")))
-      (h:tui-press tui :arrow-down)
-      (h:tui-press tui :arrow-down)
-      (ok (screen-is tui '("  alpha" "  beta" "> gamma")))
-      (h:tui-press tui :enter)
-      (ok (eq l (h:tui-result tui :timeout 3)))
-      (let ((event (first (w:widget-program-events program))))
-        (ok (and event (= 2 (w:select-event-index event))))
-        (ok (and event (string= "gamma" (w:select-event-item event))))))))
-
 ;;; ------------------------------------------------------------------
 ;;; confirm-dialog
 
@@ -210,23 +197,3 @@
                         (7 . "What should it do instead?")))
                (lines d 30 9))
         "rows past H - 2 are not drawn")))
-
-(deftest confirm-dialog-e2e
-  (let ((d (dialog)))
-    (with-widget-tui (tui program d :cols 30 :rows 10 :quit-on '(w:confirm-event))
-      (ok (screen-is tui (boxed 30 10 "Allow bash?"
-                                '((1 . "Run rm -rf build in") (2 . "/tmp/project now?")
-                                  (4 . "> 1. Allow once") (5 . "  2. Always allow")
-                                  (6 . "  3. Deny")))))
-      (h:tui-type tui "3")
-      (h:tui-type tui "no")
-      (ok (screen-is tui (boxed 30 10 "Allow bash?"
-                                '((1 . "Run rm -rf build in") (2 . "/tmp/project now?")
-                                  (4 . "  1. Allow once") (5 . "  2. Always allow")
-                                  (6 . "> 3. Deny") (7 . "What should it do instead?")
-                                  (8 . "> no")))))
-      (h:tui-press tui :enter)
-      (ok (eq d (h:tui-result tui :timeout 3)))
-      (let ((event (first (w:widget-program-events program))))
-        (ok (and event (eq :deny (w:confirm-event-choice event))))
-        (ok (and event (equal "no" (w:confirm-event-feedback event))))))))

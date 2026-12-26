@@ -176,14 +176,3 @@
     (ok (equal '(" 4" " 5" " 6") (lines tb 10 3)))
     (feed tb (key :home))
     (ok (= 0 (w:table-offset tb)))))
-
-(deftest table-e2e
-  (let ((tb (people)))
-    (with-widget-tui (tui program tb :cols 20 :rows 4)
-      (ok (screen-is tui '("╭───────┬─────╮" "│ Name  │ Age │" "├───────┼─────┤"
-                           "│ Alice │  30 │")))
-      (h:tui-press tui :arrow-down)
-      (h:tui-press tui :arrow-down)
-      (ok (screen-is tui '("├───────┼─────┤" "│ Alice │  30 │" "│ Bob   │   4 │"
-                           "╰───────┴─────╯"))
-          "keys scroll"))))

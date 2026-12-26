@@ -129,14 +129,3 @@
     (ok (equal '("err ok") (tui:canvas-lines canvas)))
     (ok (tp:style-bold (cell-style canvas 0 0)))
     (ok (not (tp:style-bold (cell-style canvas 4 0))))))
-
-(deftest viewport-e2e-paging
-  (let ((vp (viewport :lines (numbered 6))))
-    (with-widget-tui (tui program vp :cols 10 :rows 3)
-      (ok (screen-is tui '("l1" "l2" "l3")))
-      (h:tui-press tui :page-down)
-      (ok (screen-is tui '("l4" "l5" "l6")) "the height came from the canvas")
-      (h:tui-press tui :arrow-up)
-      (ok (screen-is tui '("l3" "l4" "l5")))
-      (h:tui-press tui :home)
-      (ok (screen-is tui '("l1" "l2" "l3"))))))
