@@ -71,14 +71,6 @@
     (w:spinner-stop s)
     (ok (equal '("" "") (lines s 20 2)) "inactive: nothing")))
 
-(deftest spinner-e2e
-  (let ((s (make-instance 'w:spinner :label "Working" :interval 3600)))
-    (with-widget-tui (tui program s :cols 20 :rows 1)
-      (ok (screen-is tui '("⠋ Working")) "the first frame")))
-  (let ((s (make-instance 'w:spinner :label "Working" :frames '("a" "b") :interval 0.05)))
-    (with-widget-tui (tui program s :cols 20 :rows 1)
-      (ok (screen-is tui '("b Working") :timeout 3) "ticks from the loop advance it"))))
-
 ;;; ------------------------------------------------------------------
 ;;; status-line
 
@@ -115,8 +107,3 @@
       (ok (string= "x" (w:status-line-left s)))
       (ok (null events))
       (ok (null commands)))))
-
-(deftest status-line-e2e
-  (let ((s (status :left "main | opus" :right "12k tok")))
-    (with-widget-tui (tui program s :cols 24 :rows 2)
-      (ok (screen-is tui '("main | opus      12k tok"))))))

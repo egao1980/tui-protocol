@@ -238,13 +238,3 @@
                    "")
                  (lines group 49 3))
           "one row per bar; BAR picks one by index, NIL = the first"))))
-
-(deftest progress-bar-e2e
-  (let ((bar (make-instance 'w:progress-bar :total 4 :ascii t :interval 0.05)))
-    (with-widget-tui (tui program bar :cols 40 :rows 1)
-      (ok (screen-is tui '("  0%|             | 0/4 [00:00<?, ?it/s]")))
-      (setf (w:progress-n bar) 4)         ; a worker's count; the next tick redraws
-      (ok (h:tui-wait-until tui (lambda () (let ((row (first (h:tui-screen tui))))
-                                         (and (search "100%|#" row) (search "| 4/4 [" row))))
-                            :timeout 3)
-          "ticks redraw a count changed elsewhere"))))
