@@ -21,9 +21,10 @@ Full-screen terminal programs for [cl-stack](https://github.com/egao1980/cl-stac
 |-------|--------------|
 | Canvas | `draw-text` handles wide characters, combining marks and clipping. Also `fill-rect`, `draw-box`, and `sub-canvas` (a clipped view). `text-width` says how many cells `draw-text` gives a string from a column. |
 | Control characters | Never reach the terminal. A tab erases up to the next tab stop (`make-canvas … :tab-width`, default 8). Every other C0 control, DEL and C1 control (ESC, CR, BS, NEL, CSI, …) shows as U+FFFD (`+control-replacement+`), so text can't inject escape sequences. The class → action table is the policy-protocol policy `*control-char-policy*`; `control-char-action`, `control-class-decision` explain it. |
-| `render-diff` / `render-full` | Canvas → VT bytes: only changed cells, minimal SGR and cursor moves, ECH for blank runs, OSC 8 links, optional DEC 2026 synchronized output |
-| `decode-input` | Terminal bytes → `key-message` / `mouse-message` / `paste-message` / `focus-message`. Covers legacy and xterm-modified keys, SS3, CSI-u, `modifyOtherKeys`, SGR and X10 mouse, and bracketed paste. Partial sequences are held across reads; `flush-input` releases a lone ESC. |
-| `run-tui` | The loop: draw, read, decode, update. Commands are `:quit`, `(tick s)`, `(task fn)` (runs off-thread, and its result comes back as a message), `(suspend fn)` (gives the terminal to `fn`, e.g. to run `$EDITOR`, then redraws) and `(batch …)`. `tui-send` works from any thread and calls `backend-wake`, so a backend that implements it handles the message at once. The terminal is restored even when `tui-update` signals, then `tui-end` tells the program why the loop ended. |
+| `render-diff` / `render-full` | Canvas → VT bytes: only changed cells, minimal SGR and cursor moves, ECH for blank runs (spaces when inverse or underlined), OSC 8 links, optional DEC 2026 synchronized output |
+| `decode-input` | Terminal bytes → `key-message` / `mouse-message` / `paste-message` / `focus-message`. Covers legacy and xterm-modified keys, SS3, CSI-u, `modifyOtherKeys`, SGR and X10 mouse, and bracketed paste. Partial sequences are held across reads; `flush-input` releases a lone ESC. Bad UTF-8 becomes U+FFFD; no input ends the program. |
+| `run-tui` | The loop: read, decode, update, and a new frame after messages. Commands are `:quit`, `(tick s :id id)`, `(task fn)` (runs off-thread, and its result comes back as a message; an error in it ends the loop like one in `tui-update`), `(suspend fn)` (gives the terminal to `fn`, e.g. to run `$EDITOR`, then redraws) and `(batch …)`. `tui-send` works from any thread and calls `backend-wake`, so a backend that implements it handles the message at once. The terminal is restored even when `tui-update` signals, then `tui-end` tells the program why the loop ended. |
+| Logging | log-protocol: start, end, suspend and resume at `:debug`; a terminal reset that failed and an error in `tui-end` at `:error`. Never typed text. While a TUI runs, log to a file (`(stack-log:configure :file …)`): the default is standard error, which is the screen. |
 
 Backends supply the bytes: `tui-backend-terminal` (headless, on any `terminal-protocol` emulator) and `tui-backend-tty` (a real terminal).
 
@@ -33,7 +34,7 @@ Backends supply the bytes: `tui-backend-terminal` (headless, on any `terminal-pr
 
 ## Widgets (`tui-protocol/widgets`)
 
-Composable widgets for a coding-agent CLI. Each widget is its own model: `widget-update (w message) → (values w command event)` and `widget-view (w canvas)`. The widgets are `text-input` (multi-line, history, paste, wide characters, a completion hook for `@` mentions), `viewport` (wrap, paging, follow-tail), `select-list`, `confirm-dialog` (permission prompts), `spinner`, `status-line`, `progress-bar` / `progress-group` and `table`, plus styled `text-run`s. `wrap-runs` / `truncate-runs` / `runs-width` count a tab as drawn from `:column` with `:tab-width`; `expand-tabs` turns tabs into spaces. `make-widget-program` runs one widget as a program. The locked contract is in the brief's "H1b — widgets, locked" section.
+Composable widgets for a coding-agent CLI. Each widget is its own model: `widget-update (w message) → (values w command event)` and `widget-view (w canvas)`. The widgets are `text-input` (multi-line, history, paste, wide characters, a completion hook for `@` mentions), `viewport` (wrap, paging, follow-tail), `select-list`, `confirm-dialog` (permission prompts), `spinner`, `status-line`, `progress-bar` / `progress-group` and `table`, plus styled `text-run`s. `wrap-runs … :words nil` breaks by cells only (code). `wrap-runs` / `truncate-runs` / `runs-width` count a tab as drawn from `:column` with `:tab-width`; `expand-tabs` turns tabs into spaces. `make-widget-program` runs one widget as a program. The locked contract is in the brief's "H1b — widgets, locked" section.
 
 ### Progress (tqdm's format)
 
@@ -81,6 +82,17 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 **Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 492 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 107 table layouts, all equal.
 
 ## Changes
+
+### 0.8.0
+
+- Blank cells keep inverse, underline, overline, strikethrough and links (#26): they are written as spaces. A status line fills its row on a real terminal.
+- No half of a wide character is left at a sub-canvas edge or at X = -1; a sub-canvas with a negative origin loses the part outside (#22).
+- Malformed UTF-8 and code points above U+10FFFF no longer end the program (#21): U+FFFD, or no key. Alt+[ and Alt+O arrive as such. UTF-8 goes through encoding-protocol.
+- An error in a `task` function is signalled by `run-tui`, after the terminal is restored (#19). Handle it in the function to go on.
+- `(tick s :id id)` and `tick-message-id` (#20). `spinner`, `progress-bar` and `progress-group` answer only ticks of their own, so a restart or a second widget no longer multiplies them. Start them with `widget-init` or `spinner-start`; a tick you make yourself does not drive them.
+- `run-tui` draws after messages, no longer 20 times a second (#24). A model that another thread changes needs a `tui-send`, one that shows time a `tick`.
+- `wrap-runs … :words nil` breaks by cells only (#23).
+- `run-tui` logs through log-protocol (#25).
 
 ### 0.7.0
 

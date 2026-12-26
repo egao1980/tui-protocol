@@ -195,20 +195,28 @@ and a held ESC becomes the Escape key after it.")
   (when (shiftf (tui-run-held run) nil)
     ;; May run while an error unwinds: a failing write must not replace that
     ;; error, and the backend must still be stopped.
-    (handler-case
-        (backend-write (tui-run-backend run)
-                       (encoding:encode-utf-8 (%teardown-sequence (tui-run-alt-screen run)
-                                                                  (tui-run-mouse run))))
-      (error () nil))
-    (backend-stop (tui-run-backend run))))
+    (let ((trouble (handler-case
+                       (progn
+                         (backend-write (tui-run-backend run)
+                                        (encoding:encode-utf-8
+                                         (%teardown-sequence (tui-run-alt-screen run)
+                                                             (tui-run-mouse run))))
+                         nil)
+                     (error (c) c))))
+      (backend-stop (tui-run-backend run))
+      (when trouble
+        (log:log-error "The terminal may keep the modes of the TUI: resetting them failed"
+                       :error (princ-to-string trouble))))))
 
 (defun %suspend (run function)
   "Run a SUSPEND command."
   (%give-terminal-back run)
+  (log:debug "TUI suspended")
   (let ((message (with-simple-restart (continue "Go back to the program.")
                    (funcall function)))
         (cols (tui-run-cols run)) (rows (tui-run-rows run)))
     (%take-terminal run)
+    (log:debug "TUI resumed")
     (setf (tui-run-inbox run)
           (append (tui-run-inbox run)
                   (unless (and (= cols (tui-run-cols run)) (= rows (tui-run-rows run)))
@@ -255,9 +263,13 @@ sent), two lists of messages."
 (defun %end-program (run reason)
   "TUI-END; after :ERROR its own errors only warn."
   (let ((program (tui-run-program run)) (model (tui-run-model run)))
+    (log:debug "TUI ended" :program (type-of program) :reason reason)
     (if (eq reason :error)
         (handler-case (tui-end program model reason)
-          (error (c) (warn "TUI-END of ~S signalled: ~A" program c)))
+          (error (c)
+            (log:log-error "TUI-END failed after an error"
+                           :program (type-of program) :error (princ-to-string c))
+            (warn "TUI-END of ~S signalled: ~A" program c)))
         (tui-end program model reason))))
 
 (defun run-tui (program &key (backend *tui-backend*) (alt-screen t) mouse (synchronized t))
@@ -274,6 +286,9 @@ exits, the terminal is restored and TUI-END is called. → the final model."
          (progn
            (%take-terminal run)
            (setf begun t)
+           (log:debug "TUI started" :program (type-of program) :backend (type-of backend)
+                                    :cols (tui-run-cols run) :rows (tui-run-rows run)
+                                    :alt-screen alt-screen :mouse mouse)
            (multiple-value-bind (model command) (tui-init program)
              (setf (tui-run-model run) model)
              (%run-command run command))

@@ -282,3 +282,44 @@
       (ok (= 3 (writes-of)) "the modes, the first frame, the modes back")
       (ok (= 3 (apply #'writes-of (make-list 20 :initial-element ""))) "reads that time out")
       (ok (= 5 (writes-of "" "+" "" "+" "")) "a frame for each message"))))
+
+(defclass recording-log (stack-log:log-backend)
+  ((records :initform '() :accessor records :documentation "(level message . fields), newest first.")))
+
+(defmethod stack-log:backend-log ((log recording-log) level logger-name message
+                                  &key fields layout format)
+  (declare (ignore logger-name layout format))
+  (push (list* level message fields) (records log)))
+
+(defclass broken-pipe-backend (scripted-backend) ()
+  (:documentation "Writes fail once the input is used up."))
+
+(defmethod tui:backend-write :before ((b broken-pipe-backend) octets)
+  (declare (ignore octets))
+  (unless (input b) (error "broken pipe")))
+
+(deftest what-is-logged
+  (with-emulator (term 20 3)
+    (flet ((records-of (level program-class backend-class &rest input)
+             (let* ((log (make-instance 'recording-log))
+                    (stack-log:*log-backend* log) (stack-log:*log-level* level)
+                    (stack-log:*log-async* nil) (stack-log:*log-filters* nil)
+                    (backend (make-instance backend-class :term term :input input)))
+               (handler-bind ((warning #'muffle-warning))
+                 (ignore-errors
+                   (tui:run-tui (make-instance program-class :backend backend)
+                                :backend backend :alt-screen nil)))
+               (reverse (records log)))))
+      (testing "a run"
+        (let ((records (records-of :debug 'ending 'scripted-backend "+secret" "q")))
+          (ok (equal '(:debug :debug) (mapcar #'first records)) "its start and its end")
+          (ok (search "QUIT" (string-upcase (prin1-to-string (second records)))))
+          (ok (not (search "secret" (prin1-to-string records))) "never what was typed")))
+      (testing "nothing below :DEBUG when all is well"
+        (ok (null (records-of :info 'ending 'scripted-backend "q"))))
+      (testing "errors that nobody would see"
+        (let ((records (records-of :info 'ending 'broken-pipe-backend "+")))
+          (ok (equal '(:error) (mapcar #'first records)))
+          (ok (search "broken pipe" (prin1-to-string records)) "the teardown failed"))
+        (let ((records (records-of :info 'bad-ending 'scripted-backend "x")))
+          (ok (equal '(:error) (mapcar #'first records)) "an error in TUI-END after an error"))))))

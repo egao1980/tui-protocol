@@ -1,7 +1,8 @@
 (defpackage #:tui-protocol
   (:use #:cl)
   (:nicknames #:stack-tui)
-  (:local-nicknames (#:tp #:terminal-protocol) (#:encoding #:encoding-protocol))
+  (:local-nicknames (#:tp #:terminal-protocol) (#:encoding #:encoding-protocol)
+                    (#:log #:log-protocol))
   (:export
    ;; conditions
    #:tui-error #:tui-backend-error #:tui-backend-error-cause
