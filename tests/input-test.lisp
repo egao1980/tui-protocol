@@ -94,6 +94,66 @@
     (ok (null (tui:decode-input d (octets (string #\Esc)))))
     (ok (eq :escape (tui:key-message-key (first (tui:flush-input d)))))))
 
+(defun key-of (m)
+  "M as (key text . modifiers)."
+  (if (tui:key-message-p m)
+      (list* (tui:key-message-key m) (tui:key-message-text m) (tui:key-message-modifiers m))
+      m))
+
+(defun keys-of (&rest bytes)
+  "The keys BYTES give; the same whole and byte by byte, or :DIFFERENT."
+  (let* ((bytes (coerce bytes '(vector (unsigned-byte 8))))
+         (whole (mapcar #'key-of (decode-all bytes)))
+         (split (mapcar #'key-of (decode-all bytes :split t))))
+    (if (equal whole split) whole :different)))
+
+(deftest malformed-utf-8
+  (let ((bad (list :unidentified (string (code-char #xFFFD)))))
+    (ok (equal (list bad bad bad bad) (keys-of #xFF #xFF #xFF #xFF)))
+    (ok (equal (list bad '(:a "a") '(:b "b")) (keys-of #xE9 97 98))
+        "a Latin-1 byte does not take the next keys")
+    (ok (equal (list bad '(:arrow-up nil)) (keys-of #xE9 27 91 65)) "nor a sequence")
+    (ok (equal (list bad '(:a "a")) (keys-of #xE2 #x82 97)) "one U+FFFD for a cut character")
+    (ok (equal (list bad) (keys-of #xE2 #x82)) "cut by the end of the input")
+    (ok (equal (list bad bad bad) (keys-of #xED #xA0 #x80)) "a surrogate"))
+  (testing "in a paste"
+    (let ((bytes (coerce (append '(27 91 50 48 48 126 97 #xFF #xE9 98) '(27 91 50 48 49 126))
+                         '(vector (unsigned-byte 8)))))
+      (dolist (split '(nil t))
+        (let ((m (decode-all bytes :split split)))
+          (ok (equal (format nil "a~C~Cb" (code-char #xFFFD) (code-char #xFFFD))
+                     (tui:paste-message-text (first m)))))))))
+
+(deftest code-points-no-character-has
+  (flet ((csi (string) (apply #'keys-of 27 91 (map 'list #'char-code string))))
+    (ok (null (csi "1114112u")))
+    (ok (null (csi "55296u")) "a surrogate")
+    (ok (null (csi "27;5;99999999999~")))
+    (ok (equal '((:a "a")) (csi "97u")))))
+
+(deftest flushed-bytes-are-plain-keys
+  (ok (equal '((:bracket-left "[" :alt)) (keys-of 27 91)) "Alt+[")
+  (ok (equal '((:o "O" :shift :alt)) (keys-of 27 79)) "Alt+O")
+  (ok (equal '((:bracket-left "[" :alt) (:digit-1 "1") (:semicolon ";")) (keys-of 27 91 49 59)))
+  (ok (equal '((:escape nil) (:escape nil)) (keys-of 27 27))))
+
+(deftest random-input-never-fails
+  (let ((seed 21) (failures '()))
+    (flet ((next (n)
+             (setf seed (mod (+ (* seed 1103515245) 12345) (expt 2 31)))
+             (mod (ash seed -8) n)))
+      (dotimes (i 3000)
+        (let ((bytes (make-array (1+ (next 12)) :element-type '(unsigned-byte 8))))
+          (dotimes (k (length bytes))
+            (setf (aref bytes k)
+                  ;; mostly bytes that begin or end sequences
+                  (if (zerop (next 3))
+                      (next 256)
+                      (aref #(27 91 79 60 77 109 59 49 57 126 117 32 200 127 0) (next 15)))))
+          (handler-case (progn (decode-all bytes) (decode-all bytes :split t))
+            (error (c) (push (list bytes c) failures))))))
+    (ok (null failures))))
+
 (deftest char-key-lookup
   (ok (equal (multiple-value-list (tui:char-key #\a)) '(:a nil)))
   (ok (equal (multiple-value-list (tui:char-key #\?)) '(:slash t)))

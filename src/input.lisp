@@ -80,17 +80,19 @@
     (#\H . :home) (#\F . :end) (#\P . :f1) (#\Q . :f2) (#\R . :f3) (#\S . :f4)))
 
 (defun %codepoint-key (code modifiers)
-  "Unicode code point (CSI-u, modifyOtherKeys) → key message."
+  "Unicode code point (CSI-u, modifyOtherKeys) → key message, or NIL when CODE
+is no character."
   (case code
     (13 (make-key-message :key :enter :modifiers modifiers))
     (9 (make-key-message :key :tab :modifiers modifiers))
     (27 (make-key-message :key :escape :modifiers modifiers))
     (127 (make-key-message :key :backspace :modifiers modifiers))
-    (t (let ((m (%char-key (code-char code) modifiers)))
-         ;; With Ctrl/Alt the text is not inserted.
-         (when (intersection modifiers '(:ctrl :alt :super))
-           (setf (key-message-text m) nil))
-         m))))
+    (t (unless (or (> code #x10FFFF) (<= #xD800 code #xDFFF))
+         (let ((m (%char-key (code-char code) modifiers)))
+           ;; With Ctrl/Alt the text is not inserted.
+           (when (intersection modifiers '(:ctrl :alt :super))
+             (setf (key-message-text m) nil))
+           m)))))
 
 (defun %mouse-button (b)
   (let ((low (logand b 3)))
@@ -127,27 +129,24 @@
     (push current params)
     (nreverse params)))
 
-(defun %utf8-length (lead)
-  (cond ((< lead #x80) 1) ((< lead #xc0) 1) ((< lead #xe0) 2) ((< lead #xf0) 3) (t 4)))
-
-(defun %utf8-char (bytes i n)
-  (let ((lead (aref bytes i)))
-    (code-char
-     (case n
-       (1 lead)
-       (2 (logior (ash (logand lead #x1f) 6) (logand (aref bytes (+ i 1)) #x3f)))
-       (3 (logior (ash (logand lead #x0f) 12) (ash (logand (aref bytes (+ i 1)) #x3f) 6)
-                  (logand (aref bytes (+ i 2)) #x3f)))
-       (t (logior (ash (logand lead #x07) 18) (ash (logand (aref bytes (+ i 1)) #x3f) 12)
-                  (ash (logand (aref bytes (+ i 2)) #x3f) 6) (logand (aref bytes (+ i 3)) #x3f)))))))
-
-(defun %utf8-string (bytes)
-  (with-output-to-string (s)
-    (let ((i 0) (n (length bytes)))
-      (loop while (< i n)
-            do (let ((len (min (%utf8-length (aref bytes i)) (- n i))))
-                 (write-char (%utf8-char bytes i len) s)
-                 (incf i len))))))
+(defun %utf8-key (bytes i n)
+  "The character at I as a key message. → (values message next-index), or
+(values :incomplete i) when it may go on after N. Bytes that are no UTF-8 give
+U+FFFD, one for each part a decoder would replace."
+  (flet ((cut-short-p (end)
+           (= (- end i) (encoding:utf-8-incomplete-tail-length bytes :start i :end end))))
+    (let ((length (encoding:utf-8-sequence-length bytes i n)))
+      (cond ((plusp length)
+             (values (%char-key (char (encoding:decode-utf-8-lenient bytes :start i
+                                                                           :end (+ i length))
+                                      0)
+                                '())
+                     (+ i length)))
+            ((cut-short-p n) (values :incomplete i))
+            (t (values (%char-key +control-replacement+ '())
+                       (loop for end from (+ i 1)
+                             while (cut-short-p end)
+                             finally (return (max (1+ i) (1- end))))))))))
 
 (defun %csi (bytes start end final)
   "Decode CSI with parameter bytes BYTES[START, END) and FINAL. → message or NIL."
@@ -213,10 +212,7 @@
                        (values m next))
                       (t (values m next))))))))
       ((or (< b 32) (= b 127)) (values (%control-key b) (1+ i)))
-      (t (let ((len (%utf8-length b)))
-           (if (> (+ i len) n)
-               (values :incomplete i)
-               (values (%char-key (%utf8-char bytes i len) '()) (+ i len))))))))
+      (t (%utf8-key bytes i n)))))
 
 (defparameter +paste-end+ #(27 91 50 48 49 126))   ; ESC [ 2 0 1 ~
 (defparameter +paste-start+ #(27 91 50 48 48 126)) ; ESC [ 2 0 0 ~
@@ -234,7 +230,7 @@ timeout to release a lone ESC as the Escape key."
                      (if endp
                          (let ((paste (input-decoder-paste decoder)))
                            (loop for k from i below endp do (vector-push-extend (aref buffer k) paste))
-                           (push (make-paste-message :text (%utf8-string paste)) out)
+                           (push (make-paste-message :text (encoding:decode-utf-8-lenient paste)) out)
                            (setf (input-decoder-paste decoder) nil
                                  i (+ endp (length +paste-end+))))
                          ;; Keep a possible partial terminator in the buffer.
@@ -261,11 +257,30 @@ timeout to release a lone ESC as the Escape key."
     (nreverse out)))
 
 (defun flush-input (decoder)
-  "Release what DECODER holds as plain keys (a lone ESC is the Escape key).
-Call it when no more bytes arrived within a short timeout. → messages."
-  (let ((buffer (input-decoder-buffer decoder)) (out '()))
-    (when (and (plusp (length buffer)) (not (input-decoder-paste decoder)))
-      (loop for b across buffer
-            do (push (if (= b 27) (make-key-message :key :escape) (%control-key b)) out))
-      (setf (fill-pointer buffer) 0))
+  "Release what DECODER holds as plain keys: a lone ESC is the Escape key, ESC and
+a printable character that key with Alt, a cut UTF-8 character U+FFFD. Call it
+when no more bytes arrived within a short timeout. → messages."
+  (let* ((buffer (input-decoder-buffer decoder)) (n (length buffer)) (i 0) (out '()))
+    (flet ((printable (k) (and (< k n) (< 31 (aref buffer k) 127) (code-char (aref buffer k)))))
+      (unless (input-decoder-paste decoder)
+        (loop while (< i n)
+              do (let ((byte (aref buffer i)))
+                   (cond ((and (= byte 27) (printable (1+ i)))
+                          (push (%char-key (printable (1+ i)) '(:alt)) out)
+                          (incf i 2))
+                         ((printable i)
+                          (push (%char-key (printable i) '()) out)
+                          (incf i))
+                         ((< byte 128)
+                          (push (if (= byte 27)
+                                    (make-key-message :key :escape)
+                                    (%control-key byte))
+                                out)
+                          (incf i))
+                         (t (multiple-value-bind (m next) (%utf8-key buffer i n)
+                              (if (eq m :incomplete)
+                                  (setf m (%char-key +control-replacement+ '()) i n)
+                                  (setf i next))
+                              (push m out))))))
+        (setf (fill-pointer buffer) 0)))
     (nreverse out)))

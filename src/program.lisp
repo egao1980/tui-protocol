@@ -31,14 +31,16 @@ becomes a warning, so that it does not hide the first one.")
 
 ;;; Commands: :QUIT, (TICK seconds), (TASK function), (BATCH command …).
 
-(defun tick (seconds)
-  "Command: deliver a TICK-MESSAGE after SECONDS."
+(defun tick (seconds &key id)
+  "Command: deliver a TICK-MESSAGE after SECONDS. ID comes back as its
+TICK-MESSAGE-ID: who asked for the tick."
   (check-type seconds (real 0))
-  (list :tick seconds))
+  (list :tick seconds id))
 
 (defun task (function)
-  "Command: call FUNCTION on another thread; a non-NIL return value is sent
-back as a message."
+  "Command: call FUNCTION on another thread; a non-NIL return value is sent back
+as a message. An error in FUNCTION is signalled by RUN-TUI, as one in TUI-UPDATE
+is; handle it in FUNCTION to go on."
   (check-type function function)
   (list :task function))
 
@@ -124,18 +126,24 @@ waits for the read's timeout (at most 50 ms).")
   (backend-wake (tui-run-backend run))
   message)
 
+(defstruct task-failure
+  "What a task that failed sends: the loop signals CONDITION."
+  condition)
+
 (defun %run-command (run command)
   (cond ((null command))
         ((eq command :quit) (setf (tui-run-quit run) :quit))
         ((eq (first command) :tick)
-         (push (cons (+ (get-internal-real-time)
-                        (round (* (second command) internal-time-units-per-second)))
-                     (second command))
-               (tui-run-timers run)))
+         (destructuring-bind (seconds id) (rest command)
+           (push (cons (+ (get-internal-real-time)
+                          (round (* seconds internal-time-units-per-second)))
+                       id)
+                 (tui-run-timers run))))
         ((eq (first command) :task)
          (let ((function (second command)))
            (bt2:make-thread (lambda ()
-                              (let ((result (let ((*tui* run)) (funcall function))))
+                              (let ((result (handler-case (let ((*tui* run)) (funcall function))
+                                              (serious-condition (c) (make-task-failure :condition c)))))
                                 (when result (tui-send result run))))
                             :name "tui-task")))
         ((eq (first command) :suspend) (%suspend run (second command)))
@@ -143,12 +151,20 @@ waits for the read's timeout (at most 50 ms).")
          (dolist (c (rest command)) (%run-command run c)))
         (t (error 'type-error :datum command :expected-type 'tui-command))))
 
+(defun %handle-message (run message)
+  (when (task-failure-p message) (error (task-failure-condition message)))
+  (multiple-value-bind (model command)
+      (tui-update (tui-run-program run) (tui-run-model run) message)
+    (setf (tui-run-model run) model)
+    (%run-command run command)))
+
 (defun %due-ticks (run)
   (let ((now (get-internal-real-time)) (due '()))
     (setf (tui-run-timers run)
           (remove-if (lambda (timer)
                        (when (<= (car timer) now)
-                         (push (make-tick-message :time (/ now internal-time-units-per-second))
+                         (push (make-tick-message :time (/ now internal-time-units-per-second)
+                                                  :id (cdr timer))
                                due)
                          t))
                      (tui-run-timers run)))
@@ -173,26 +189,34 @@ and a held ESC becomes the Escape key after it.")
     (multiple-value-bind (cols rows) (backend-start backend :alt-screen alt-screen :mouse mouse)
       (setf (tui-run-cols run) cols (tui-run-rows run) rows
             (tui-run-screen run) nil (tui-run-decoder run) (make-input-decoder)))
-    (backend-write backend (%utf8-octets (%setup-sequence alt-screen mouse)))))
+    (backend-write backend (encoding:encode-utf-8 (%setup-sequence alt-screen mouse)))))
 
 (defun %give-terminal-back (run)
   (when (shiftf (tui-run-held run) nil)
     ;; May run while an error unwinds: a failing write must not replace that
     ;; error, and the backend must still be stopped.
-    (handler-case
-        (backend-write (tui-run-backend run)
-                       (%utf8-octets (%teardown-sequence (tui-run-alt-screen run)
-                                                         (tui-run-mouse run))))
-      (error () nil))
-    (backend-stop (tui-run-backend run))))
+    (let ((trouble (handler-case
+                       (progn
+                         (backend-write (tui-run-backend run)
+                                        (encoding:encode-utf-8
+                                         (%teardown-sequence (tui-run-alt-screen run)
+                                                             (tui-run-mouse run))))
+                         nil)
+                     (error (c) c))))
+      (backend-stop (tui-run-backend run))
+      (when trouble
+        (log:log-error "The terminal may keep the modes of the TUI: resetting them failed"
+                       :error (princ-to-string trouble))))))
 
 (defun %suspend (run function)
   "Run a SUSPEND command."
   (%give-terminal-back run)
+  (log:debug "TUI suspended")
   (let ((message (with-simple-restart (continue "Go back to the program.")
                    (funcall function)))
         (cols (tui-run-cols run)) (rows (tui-run-rows run)))
     (%take-terminal run)
+    (log:debug "TUI resumed")
     (setf (tui-run-inbox run)
           (append (tui-run-inbox run)
                   (unless (and (= cols (tui-run-cols run)) (= rows (tui-run-rows run)))
@@ -239,15 +263,20 @@ sent), two lists of messages."
 (defun %end-program (run reason)
   "TUI-END; after :ERROR its own errors only warn."
   (let ((program (tui-run-program run)) (model (tui-run-model run)))
+    (log:debug "TUI ended" :program (type-of program) :reason reason)
     (if (eq reason :error)
         (handler-case (tui-end program model reason)
-          (error (c) (warn "TUI-END of ~S signalled: ~A" program c)))
+          (error (c)
+            (log:log-error "TUI-END failed after an error"
+                           :program (type-of program) :error (princ-to-string c))
+            (warn "TUI-END of ~S signalled: ~A" program c)))
         (tui-end program model reason))))
 
 (defun run-tui (program &key (backend *tui-backend*) (alt-screen t) mouse (synchronized t))
-  "Run PROGRAM on BACKEND until a command returns :QUIT or input ends.
-However the loop exits, the terminal is restored and TUI-END is called.
-→ the final model."
+  "Run PROGRAM on BACKEND until a command returns :QUIT or input ends. A frame is
+drawn at the start and after messages were handled: a model that changes on its
+own needs a TICK, or a TUI-SEND from the thread that changes it. However the loop
+exits, the terminal is restored and TUI-END is called. → the final model."
   (unless backend (error 'tui-backend-error :cause "*TUI-BACKEND* is NIL"))
   (let* ((run (%make-tui-run :program program :backend backend
                              :alt-screen alt-screen :mouse mouse))
@@ -257,25 +286,22 @@ However the loop exits, the terminal is restored and TUI-END is called.
          (progn
            (%take-terminal run)
            (setf begun t)
+           (log:debug "TUI started" :program (type-of program) :backend (type-of backend)
+                                    :cols (tui-run-cols run) :rows (tui-run-rows run)
+                                    :alt-screen alt-screen :mouse mouse)
            (multiple-value-bind (model command) (tui-init program)
              (setf (tui-run-model run) model)
              (%run-command run command))
            (loop
-             (loop while (tui-run-inbox run)
-                   do (multiple-value-bind (model command)
-                          (tui-update program (tui-run-model run) (pop (tui-run-inbox run)))
-                        (setf (tui-run-model run) model)
-                        (%run-command run command)))
-             (%draw run synchronized)
+             (let ((news (tui-run-inbox run)))
+               (loop while (tui-run-inbox run)
+                     do (%handle-message run (pop (tui-run-inbox run))))
+               ;; no screen: the first frame, or the terminal was away or resized
+               (when (or news (null (tui-run-screen run)))
+                 (%draw run synchronized)))
              (when (tui-run-quit run)
                (setf reason (tui-run-quit run))
                (return (tui-run-model run)))
              (setf (tui-run-inbox run) (%next-messages run))))
       (unwind-protect (%give-terminal-back run)
         (when begun (%end-program run reason))))))
-
-(defun %utf8-octets (string)
-  (let ((out (make-array (length string) :element-type '(unsigned-byte 8)
-                                          :adjustable t :fill-pointer 0)))
-    (%emit-utf8 string out)
-    (coerce out '(simple-array (unsigned-byte 8) (*)))))

@@ -25,13 +25,14 @@ multiple of TAB-WIDTH (counted from the canvas's left edge)."
 (defun sub-canvas (canvas x y w h)
   "A view of CANVAS's rectangle at X, Y of size W × H, clipped to CANVAS. It
 has CANVAS's tab width; its tab stops count from its own left edge."
-  (let* ((x (max 0 (min x (canvas-cols canvas))))
-         (y (max 0 (min y (canvas-rows canvas))))
-         (w (max 0 (min w (- (canvas-cols canvas) x))))
-         (h (max 0 (min h (- (canvas-rows canvas) y)))))
-    (%make-canvas :cols w :rows h :store (canvas-store canvas)
-                  :stride (canvas-stride canvas) :tab-width (canvas-tab-width canvas)
-                  :x0 (+ (canvas-x0 canvas) x) :y0 (+ (canvas-y0 canvas) y))))
+  (flet ((clip (start size limit)
+           (let ((from (max 0 (min start limit))))
+             (values from (max 0 (- (min (+ start size) limit) from))))))
+    (multiple-value-bind (x w) (clip x w (canvas-cols canvas))
+      (multiple-value-bind (y h) (clip y h (canvas-rows canvas))
+        (%make-canvas :cols w :rows h :store (canvas-store canvas)
+                      :stride (canvas-stride canvas) :tab-width (canvas-tab-width canvas)
+                      :x0 (+ (canvas-x0 canvas) x) :y0 (+ (canvas-y0 canvas) y))))))
 
 (defun %index (canvas x y)
   (+ (* (+ y (canvas-y0 canvas)) (canvas-stride canvas)) (canvas-x0 canvas) x))
@@ -48,16 +49,18 @@ has CANVAS's tab width; its tab stops count from its own left edge."
   cell)
 
 (defun %put (canvas x y cell)
-  ;; Overwriting half of a wide character blanks the other half.
+  ;; Overwriting half of a wide character blanks the other half, also when that
+  ;; one is outside this view of the store.
   (when (and (< -1 x (canvas-cols canvas)) (< -1 y (canvas-rows canvas)))
-    (let ((old (canvas-cell canvas x y)))
-      (case (tp:cell-width old)
-        (:wide (when (< (1+ x) (canvas-cols canvas))
-                 (setf (canvas-cell canvas (1+ x) y)
-                       (tp:make-cell :style (tp:cell-style old)))))
-        (:spacer (when (> x 0)
-                   (setf (canvas-cell canvas (1- x) y)
-                         (tp:make-cell :style (tp:cell-style old)))))))
+    (let* ((store (canvas-store canvas))
+           (index (%index canvas x y))
+           (column (+ x (canvas-x0 canvas)))
+           (old (aref store index)))
+      (flet ((blank (index)
+               (setf (aref store index) (tp:make-cell :style (tp:cell-style (aref store index))))))
+        (case (tp:cell-width old)
+          (:wide (when (< (1+ column) (canvas-stride canvas)) (blank (1+ index))))
+          (:spacer (when (plusp column) (blank (1- index)))))))
     (setf (canvas-cell canvas x y) cell)))
 
 (defun clear-canvas (canvas &key (style tp:+default-style+))
@@ -110,14 +113,15 @@ the terminal (controls.lisp). → the column after the text."
                                                    :width (tp:cell-width c)
                                                    :style (tp:cell-style c))))))
                           ((= w 2)
-                           (if (< (1+ x) (canvas-cols canvas))
-                               (progn (%put canvas x y (tp:make-cell :text (string ch) :width :wide
-                                                                     :style style))
-                                 (%put canvas (1+ x) y (tp:make-cell :width :spacer
-                                                                     :style style)))
-                               (%put canvas x y (tp:make-cell :style style)))
-                           (setf last-x x)
-                           (incf x 2))
+                           (let ((whole (and (<= 0 x) (< (1+ x) (canvas-cols canvas)))))
+                             ;; Cut by an edge: the half inside is blank, and a mark has no base.
+                             (%put canvas x y (if whole
+                                                  (tp:make-cell :text (string ch) :width :wide :style style)
+                                                  (tp:make-cell :style style)))
+                             (%put canvas (1+ x) y (tp:make-cell :width (if whole :spacer :narrow)
+                                                                 :style style))
+                             (setf last-x (and whole x))
+                             (incf x 2)))
                           (t (put-narrow (string ch)))))))))
     x))
 

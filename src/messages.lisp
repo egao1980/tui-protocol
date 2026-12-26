@@ -29,4 +29,5 @@
   (rows 24 :type (integer 1)))
 
 (defstruct (tick-message (:include message))
-  (time 0 :type real))
+  (time 0 :type real)
+  (id nil))                             ; as given to TICK

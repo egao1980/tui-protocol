@@ -1,7 +1,8 @@
 (defpackage #:tui-protocol
   (:use #:cl)
   (:nicknames #:stack-tui)
-  (:local-nicknames (#:tp #:terminal-protocol))
+  (:local-nicknames (#:tp #:terminal-protocol) (#:encoding #:encoding-protocol)
+                    (#:log #:log-protocol))
   (:export
    ;; conditions
    #:tui-error #:tui-backend-error #:tui-backend-error-cause
@@ -36,4 +37,4 @@
    #:tick #:batch #:task
    #:tui-backend #:*tui-backend*
    #:backend-start #:backend-stop #:backend-read #:backend-write #:backend-size
-   #:run-tui #:tui-send #:*tui* #:text-width #:tui-end #:backend-wake #:suspend))
+   #:run-tui #:tui-send #:*tui* #:text-width #:tui-end #:backend-wake #:suspend #:tick-message-id))
