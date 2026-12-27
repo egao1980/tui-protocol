@@ -92,24 +92,51 @@ at one column and drawn at another, or written to a stream."
 (defun %mark-p (char)
   (zerop (tp:char-width char)))
 
-(defun %cluster-end (string start &optional (end (length string)))
-  "Index after the cluster that starts at START (< END)."
-  (let ((j (1+ start)))
-    (loop while (and (< j end) (%mark-p (char string j))) do (incf j))
-    (min j end)))
+(defun %bounds (string &optional (start 0) (end (length string)))
+  "Where the clusters of STRING[START, END) begin and end: START and a bit
+vector with a bit for each index from there; NIL when each character is one."
+  (unless (loop for i from start below end
+                always (< (char-code (char string i)) #x300)) ; nothing below joins
+    (let ((bits (make-array (1+ (- end start)) :element-type 'bit :initial-element 0))
+          (backend (unicode:default-unicode-backend :breaks)))
+      (if backend
+          (unicode:map-breaks (lambda (from to)
+                                (declare (ignore to))
+                                (setf (sbit bits from) 1))
+                              (subseq string start end)
+                              :kind :grapheme :backend backend)
+          (fill bits 1))
+      ;; what takes no cell is never a place of its own
+      (loop for i from (1+ start) below end
+            when (%mark-p (char string i))
+              do (setf (sbit bits (- i start)) 0))
+      (setf (sbit bits 0) 1
+            (sbit bits (- end start)) 1)
+      (cons start bits))))
 
-(defun %cluster-start (string index)
+(defun %cluster-end (string start &optional (end (length string))
+                                    (bounds (%bounds string start end)))
+  "Index after the cluster that starts at START (< END). A loop over a string
+asks for its BOUNDS once."
+  (if bounds
+      (destructuring-bind (first . bits) bounds
+        (min end (+ first (position 1 bits :start (- (1+ start) first)))))
+      (1+ start)))
+
+(defun %cluster-start (string index &optional (bounds (%bounds string)))
   "The cluster boundary before INDEX (> 0)."
-  (let ((j (1- index)))
-    (loop while (and (> j 0) (%mark-p (char string j))) do (decf j))
-    (max j 0)))
+  (if bounds
+      (destructuring-bind (first . bits) bounds
+        (+ first (position 1 bits :end (- index first) :from-end t)))
+      (1- index)))
 
-(defun %fit-end (string start end limit &key (column 0) (tab-width 8))
+(defun %fit-end (string start end limit &key (column 0) (tab-width 8)
+                                          (bounds (%bounds string start end)))
   "Largest cluster boundary E in [START, END] with width of STRING[START, E) ≤
 LIMIT when START is drawn at COLUMN."
   (let ((x column) (right (+ column limit)) (i start))
     (loop while (< i end)
-          do (let* ((e (%cluster-end string i end))
+          do (let* ((e (%cluster-end string i end bounds))
                     (cw (tui:text-width string :start i :end e
                                                :column x :tab-width tab-width)))
                (when (> (+ x cw) right) (return))
@@ -123,9 +150,10 @@ LIMIT when START is drawn at COLUMN."
 cells only (rule 3). An empty line is one empty row."
   (if (= start end)
       (list (cons start start))
-      (let ((pos start) (rows '()))
+      (let ((pos start) (rows '()) (bounds (%bounds string start end)))
         (loop while (< pos end)
-              do (let ((e (%fit-end string pos end width :column column :tab-width tab-width)))
+              do (let ((e (%fit-end string pos end width :column column :tab-width tab-width
+                                                         :bounds bounds)))
                    (if (= e end)
                        (progn (push (cons pos end) rows) (setf pos end))
                        (let ((space (and words
@@ -135,7 +163,8 @@ cells only (rule 3). An empty line is one empty row."
                                                                   :from-end t))))
                          (if space
                              (progn (push (cons pos space) rows) (setf pos (1+ space)))
-                             (progn (when (= e pos) (setf e (%cluster-end string pos end)))
+                             (progn (when (= e pos)
+                                      (setf e (%cluster-end string pos end bounds)))
                                (push (cons pos e) rows)
                                (setf pos e)))))))
         (nreverse rows))))

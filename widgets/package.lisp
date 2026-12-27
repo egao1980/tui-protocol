@@ -1,7 +1,8 @@
 (defpackage #:tui-protocol/widgets
   (:use #:cl)
   (:nicknames #:stack-tui-widgets)
-  (:local-nicknames (#:tui #:tui-protocol) (#:tp #:terminal-protocol))
+  (:local-nicknames (#:tui #:tui-protocol) (#:tp #:terminal-protocol)
+                    (#:unicode #:unicode-protocol))
   (:export
    ;; styled text runs
    #:text-run #:text-run-p #:text-run-text #:text-run-style

@@ -223,9 +223,18 @@ browsing and completion end, and there is nothing to undo."
 (defun %nearest-boundary (line index)
   "The cluster boundary of LINE nearest INDEX, of two the first."
   (if (< 0 index (length line))
-      (let* ((before (%cluster-start line (1+ index)))
-             (after (if (= before index) index (%cluster-end line before))))
+      (let* ((bounds (%bounds line))
+             (before (%cluster-start line (1+ index) bounds))
+             (after (if (= before index)
+                        index
+                        (%cluster-end line before (length line) bounds))))
         (if (<= (- index before) (- after index)) before after))
+      index))
+
+(defun %boundary-from (line index)
+  "The first cluster boundary of LINE at or after INDEX."
+  (if (< 0 index (length line))
+      (%cluster-end line (1- index) (length line) (%bounds line))
       index))
 
 (defun %place (input index)
@@ -336,7 +345,8 @@ combining = 0, a tab as drawn after the prompt)."
 
 (defun %edit (input r0 c0 r1 c1 new)
   "Replace the text from (R0, C0) to (R1, C1) with NEW (which may hold
-newlines); the cursor goes after NEW, nothing is selected."
+newlines); the cursor goes after NEW, or after the character that the end of
+NEW is now a part of; nothing is selected."
   (%note-step input)
   (with-slots (lines row col browse edited typed anchor typing) input
     (let* ((before (subseq (nth r0 lines) 0 c0))
@@ -351,7 +361,8 @@ newlines); the cursor goes after NEW, nothing is selected."
                                   (list (concatenate 'string last-piece after))))))
       (setf lines (append (subseq lines 0 r0) new-lines (nthcdr (1+ r1) lines))
             row (+ r0 n -1)
-            col (if (= n 1) (+ c0 (length last-piece)) (length last-piece))
+            col (%boundary-from (car (last new-lines))
+                                (if (= n 1) (+ c0 (length last-piece)) (length last-piece)))
             browse nil
             anchor nil
             typing (and typed (cons row col))
@@ -406,27 +417,30 @@ one step of undo. An empty STRING deletes the selection. → INPUT."
         (if (> row 0)
             (values (1- row) (length (%line input (1- row))))
             (values row col))
-        (let ((line (%line input)) (i col))
-          (loop while (and (> i 0)
-                           (not (%word-char-p (char line (%cluster-start line i)))))
-                do (setf i (%cluster-start line i)))
-          (loop while (and (> i 0)
-                           (%word-char-p (char line (%cluster-start line i))))
-                do (setf i (%cluster-start line i)))
+        (let* ((line (%line input)) (i col) (bounds (%bounds line)))
+          (flet ((back (word)
+                   ;; over the clusters that are of a WORD, or that are not
+                   (loop while (plusp i)
+                         do (let ((start (%cluster-start line i bounds)))
+                              (if (eq word (and (%word-char-p (char line start)) t))
+                                  (setf i start)
+                                  (return))))))
+            (back nil)
+            (back t))
           (values row i)))))
 
 (defun %word-right-position (input)
   (with-slots (row col) input
-    (let ((line (%line input)))
-      (if (= col (length line))
+    (let* ((line (%line input)) (n (length line)))
+      (if (= col n)
           (if (< row (%last-row input))
               (values (1+ row) 0)
               (values row col))
-          (let ((i col) (n (length line)))
+          (let ((i col) (bounds (%bounds line)))
             (loop while (and (< i n) (not (%word-char-p (char line i))))
-                  do (setf i (%cluster-end line i)))
+                  do (setf i (%cluster-end line i n bounds)))
             (loop while (and (< i n) (%word-char-p (char line i)))
-                  do (setf i (%cluster-end line i)))
+                  do (setf i (%cluster-end line i n bounds)))
             (values row i))))))
 
 (defun %move-to (input r c)
@@ -666,6 +680,15 @@ cell's spacer)."
       (when (eq :wide (tp:cell-width old))
         (%mark-cell canvas (1+ x) y :inverse inverse :underline underline)))))
 
+(defun %caret-cells (input)
+  "The cells the cursor covers: all of a character of several code points."
+  (with-slots (col) input
+    (let* ((line (%line input))
+           (end (if (< col (length line)) (%cluster-end line col) col)))
+      (if (< (1+ col) end)
+          (max 1 (tui:text-width line :start col :end end))
+          1))))
+
 (defun %draw-selection (input canvas range x y row)
   "Invert what RANGE (as %RANGE gives it, a list) has of the visual ROW (line
 start end line-index), drawn at X, Y."
@@ -747,7 +770,9 @@ start end line-index), drawn at X, Y."
             (draw-runs canvas pw 0 (%faint-runs placeholder))))
         (when (and (widget-focused-p input) (<= top cursor-row) (< cursor-row (+ top r)))
           ;; beside a selection the caret is underlined, so both ends can be told
-          (%mark-cell canvas cursor-x (- cursor-row top) :inverse (not range) :underline range))
+          (loop for x from cursor-x repeat (%caret-cells input)
+                          do (%mark-cell canvas x (- cursor-row top)
+                                         :inverse (not range) :underline range)))
         (when (plusp k)
           (let* ((index (slot-value input 'cindex))
                  (mtop (%clamp (- index k -1) 0 (- (length candidates) k))))
