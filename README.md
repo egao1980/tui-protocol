@@ -83,6 +83,13 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 
 ## Changes
 
+### 0.9.0
+
+- `text-input` has a selection and undo (#30).
+  - `(text-input-selection input)` answers the anchor and the caret as character indices of the value, `(text-input-select input anchor &optional caret)` sets them. `text-input-undo` and `text-input-redo` take an edit back and do it again.
+  - Shift with a motion key selects. Text, a paste and `text-input-insert` go in place of the selection. Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo. The selection is drawn inverse, the caret beside it underlined.
+  - Before, Shift+arrows moved the cursor only, Shift+Up recalled history, and Ctrl+Z and Ctrl+Y did nothing.
+
 ### 0.8.0
 
 - Blank cells keep inverse, underline, overline, strikethrough and links (#26): they are written as spaces. A status line fills its row on a real terminal.

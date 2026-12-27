@@ -211,6 +211,147 @@
       (ok (string= "draft" (w:text-input-value in))))))
 
 ;;; ------------------------------------------------------------------
+;;; Selection and undo (#30)
+
+(defun selection (input) (multiple-value-list (w:text-input-selection input)))
+(defun shows (input) (cons (w:text-input-value input) (selection input)))
+
+(deftest text-input-select
+  (let ((in (input :value (format nil "one~%two"))))
+    (ok (equal '(7 7) (selection in)) "nothing selected: the cursor, a line end counts as one")
+    (ok (eq in (w:text-input-select in 1)))
+    (ok (equal '(1 1) (selection in)))
+    (w:text-input-select in 5 2)
+    (ok (equal '(5 2) (selection in)) "the anchor first, then the caret")
+    (ok (equal '(0 2) (cursor in)))
+    (w:text-input-select in 4 99)
+    (ok (equal '(4 7) (selection in)) "past the end is the end")
+    (ok (signals (w:text-input-select in -1) 'type-error))
+    (ok (signals (w:text-input-select in 0 nil) 'type-error))
+    (setf (w:text-input-value in) "new")
+    (ok (equal '(3 3) (selection in)))))
+
+(deftest-parametrize text-input-select-in-a-cluster
+    ((index place)
+     (0 0) (1 1) (2 1) (3 4) (4 4) (5 5))
+  ;; a, e with two marks, b
+  (let ((in (input :value (u "ae" #x301 #x323 "b"))))
+    (w:text-input-select in index)
+    (ok (equal (list place place) (selection in)) "the nearest boundary")))
+
+(deftest text-input-select-counts-characters
+  (let ((in (input :value (u "a" #x1D11E "b"))))
+    (ok (equal '(3 3) (selection in)))
+    (w:text-input-select in 1 2)
+    (w:text-input-insert in "x")
+    (ok (equal '("axb" 2 2) (shows in)))))
+
+(deftest-parametrize text-input-shift-extends
+    ((messages anchor caret)
+     ('(:home) 4 4)
+     ('(:arrow-left) 5 5)
+     ('(:arrow-left :arrow-left) 5 4)
+     ('(:arrow-up) 6 2)
+     ('(:arrow-up :arrow-up) 6 0)
+     ('(:arrow-down) 6 7)
+     ('(:end) 6 7))
+  ;; from 6, in the second line; a first Home or Left has no Shift
+  (let ((in (input :value (format nil "one~%two"))))
+    (w:text-input-select in 6)
+    (if (member (first messages) '(:home :arrow-left))
+        (feed in (key (first messages)) (mapcar (lambda (k) (key k :shift)) (rest messages)))
+        (feed in (mapcar (lambda (k) (key k :shift)) messages)))
+    (ok (equal (list anchor caret) (selection in)))))
+
+(deftest text-input-shift-keeps-out-of-history
+  (let ((in (input :value "draft" :history '("old"))))
+    (feed in (key :arrow-up :shift))
+    (ok (equal '("draft" 5 0) (shows in)))))
+
+(deftest-parametrize text-input-motion-drops-the-selection
+    ((name place)
+     (:arrow-left 1) (:arrow-right 3) (:home 0) (:end 5))
+  (let ((in (input :value "abcde")))
+    (w:text-input-select in 1 3)
+    (feed in (key name))
+    (ok (equal (list "abcde" place place) (shows in)))))
+
+(deftest-parametrize text-input-edits-the-selection
+    ((message text caret)
+     ("x" "axde" 2)
+     ('(:backspace) "ade" 1)
+     ('(:delete) "ade" 1)
+     ('(:k :ctrl) "ade" 1)
+     ('(:u :ctrl) "ade" 1)
+     ('(:w :ctrl) "ade" 1)
+     ('(:enter :alt) "a|de" 2))
+  (dolist (ends '((1 3) (3 1)))
+    (let ((in (input :value "abcde")))
+      (w:text-input-select in (first ends) (second ends))
+      (feed in (if (stringp message) message (apply #'key message)))
+      (ok (equal (list (substitute #\Newline #\| text) caret caret) (shows in))))))
+
+(deftest text-input-insert-in-place-of-the-selection
+  (let ((in (input :value (format nil "one~%two"))))
+    (w:text-input-select in 2 5)
+    (feed in (paste "--"))
+    (ok (equal '("on--wo" 4 4) (shows in)) "over a line end")
+    (w:text-input-select in 0 2)
+    (w:text-input-insert in "")
+    (ok (equal '("--wo" 0 0) (shows in)) "an empty string deletes it")
+    (w:text-input-insert in "")
+    (ok (equal '("--wo" 0 0) (shows in)))))
+
+(deftest text-input-undo-and-redo
+  (let ((in (input :value "ab")))
+    (ng (w:text-input-undo in) "nothing to take back")
+    (feed in "cd")
+    (w:text-input-select in 1 3)
+    (w:text-input-insert in "--")
+    (ok (equal '("a--d" 3 3) (shows in)))
+    (ok (w:text-input-undo in))
+    (ok (equal '("abcd" 1 3) (shows in)) "the whole insert, and the selection is back")
+    (ok (w:text-input-undo in))
+    (ok (equal '("ab" 2 2) (shows in)) "typed characters are one step")
+    (ng (w:text-input-undo in))
+    (feed in (key :y :ctrl) (key :z :ctrl :shift))
+    (ok (equal '("a--d" 3 3) (shows in)))
+    (ng (w:text-input-redo in))
+    (feed in (key :z :ctrl) "!")
+    (ok (equal '("a!d" 2 2) (shows in)))
+    (ng (w:text-input-redo in) "an edit ends what could be done again")))
+
+(deftest text-input-undo-steps
+  (let ((in (input)))
+    (feed in "ab" (key :arrow-left) (key :arrow-right) "c" (key :backspace) "d")
+    (ok (equal '("ab" "abc" "ab" "")
+               (loop while (w:text-input-undo in) collect (w:text-input-value in)))
+        "a motion and a deletion end a run of typing"))
+  (testing "what starts the steps anew"
+    (dolist (act (list (lambda (in) (setf (w:text-input-value in) "z"))
+                       (lambda (in) (feed in (key :enter)))
+                       (lambda (in) (feed in (key :arrow-up)))))
+      (let ((in (input :history '("old"))))
+        (feed in "ab")
+        (funcall act in)
+        (ng (w:text-input-undo in))))))
+
+(deftest text-input-view-selection
+  (let ((in (input :value "a日b" :prompt "")))
+    (w:text-input-select in 1 2)
+    (let ((canvas (draw in 10 1)))
+      (ok (equal '((1 0) (2 0)) (inverse-cells canvas)) "the wide character")
+      (ok (tp:style-underline (cell-style canvas 3 0)) "the caret is behind it"))
+    (w:text-input-select in 3 0)
+    (let ((canvas (draw in 10 1)))
+      (ok (equal '((0 0) (1 0) (2 0) (3 0)) (inverse-cells canvas)))
+      (ok (tp:style-underline (cell-style canvas 0 0)))))
+  (testing "over wrapped rows and lines"
+    (let ((in (input :value (format nil "abcd~%ef") :prompt "")))
+      (w:text-input-select in 2 6)
+      (ok (equal '((2 0) (0 1) (0 2)) (inverse-cells (draw in 3 3)))))))
+
+;;; ------------------------------------------------------------------
 ;;; History
 
 (deftest text-input-history-browse
