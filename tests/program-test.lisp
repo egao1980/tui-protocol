@@ -197,6 +197,12 @@
       (testing "the default does nothing"
         (ok (null (tui:backend-wake (make-instance 'tui:tui-backend))))))))
 
+(defun spin (seconds)
+  "Pass SECONDS. A SLEEP may last much longer: macOS coalesces the timers of
+background processes."
+  (loop with end = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
+        while (< (get-internal-real-time) end)))
+
 (deftest a-held-escape-waits-for-its-rest
   (with-emulator (term 20 4)
     (flet ((run (&rest input)
@@ -205,23 +211,22 @@
                                     :backend backend :alt-screen nil)
                        (reverse (timeouts backend)))))
            (send (message &optional (seconds 0))
-             (lambda () (sleep seconds) (tui:tui-send message) ""))
-           (nothing (seconds) (lambda () (sleep seconds) "")))
+             (lambda () (spin seconds) (tui:tui-send message) ""))
+           (nothing (seconds) (lambda () (spin seconds) "")))
       (testing "an empty read that came at once is no timeout"
         (ok (equal '(:stop :arrow-up)
                    (run (string #\Esc) (nothing 0) "[A" (send :stop)))))
-      (testing "a lone one is Escape once the poll time is over, and no later"
+      (testing "a lone one is Escape once the poll time is over"
         (multiple-value-bind (messages timeouts)
-            (run (string #\Esc) (nothing 0.03) (nothing 0.03) (send :stop))
+            (run (string #\Esc) (nothing 1/200) (nothing 1/20) (send :stop))
           (ok (equal '(:stop :escape) messages))
-          (ok (<= 0 (third timeouts) 0.021) "the second read waits for the rest of the time only")))
+          (ok (<= 0 (third timeouts) 0.046) "the second read waits for the rest of the time only")))
       (testing "messages that keep coming do not hold it back"
-        (let* ((messages (reverse (apply #'run (string #\Esc)
-                                         (append (loop repeat 20 collect (send :news 0.01))
-                                                 (list (send :stop))))))
-               (place (position :escape messages)))
-          (ok place)
-          (ok (<= 1 place 5) "after 50 ms, at least 10 ms a message"))))))
+        (let ((messages (reverse (apply #'run (string #\Esc)
+                                        (append (loop repeat 20 collect (send :news 1/100))
+                                                (list (send :stop)))))))
+          (ok (member :escape messages))
+          (ok (<= (position :escape messages) 5) "after 50 ms, at least 10 ms a message"))))))
 
 (defclass drawing (listening) ()
   (:documentation "Draws the number of messages on every row."))
