@@ -32,6 +32,14 @@
 ;;;   Escape                         close the completion menu, else
 ;;;                                  CANCEL-EVENT (buffer kept)
 ;;;   Tab                            complete (below)
+;;;   Shift + a motion key above     extend the selection; Up / Down then stay
+;;;                                  in the text (its start / end)
+;;;   Ctrl+Z / Ctrl+Y, Ctrl+Shift+Z  undo / redo
+;;; Selection: a motion without Shift drops it, Left / Right go to its start /
+;;; end. Text, a paste, a newline replace it; Backspace, Delete and the kill
+;;; keys delete it. Enter submits the whole buffer.
+;;; Undo: characters typed one after another are one step, any other edit is
+;;; one; (SETF TEXT-INPUT-VALUE), submit and a history recall start anew.
 ;;; Paste: one insert at the cursor; CRLF and CR become LF, Tab becomes four
 ;;; spaces, other control characters are dropped; never submits.
 ;;;
@@ -101,6 +109,13 @@
    ;; Completion menu: candidates (NIL = closed) and the selected index.
    (candidates :initform '())
    (cindex :initform 0)
+   ;; The other end of the selection, a place (ROW . COL), or NIL.
+   (anchor :initform nil)
+   ;; Undo: buffers to go back to and to go on to, newest first; TYPING is
+   ;; the place after the last typed character while a run of typing goes on.
+   (steps :initform '())
+   (undone :initform '())
+   (typing :initform nil)
    ;; Per-message flags: the buffer was edited / the edit was typed text.
    (edited :initform nil)
    (typed :initform nil))
@@ -165,16 +180,17 @@ characters dropped."
 
 (defun %load (input string)
   "Replace the buffer without counting as an edit (history recall, clear
-after submit); the cursor goes to the end, the menu closes."
-  (with-slots (lines row col) input
+after submit); the cursor goes to the end, the menu closes, undo starts anew."
+  (with-slots (lines row col anchor steps undone typing) input
     (setf lines (%split-lines (%normalize-newlines string))
           row (1- (length lines))
-          col (length (car (last lines)))))
+          col (length (car (last lines)))
+          anchor nil steps '() undone '() typing nil))
   (%close-menu input))
 
 (defun (setf text-input-value) (string input)
   "Replace the buffer (CRLF / CR become LF); the cursor goes to the end,
-browsing and completion end."
+browsing and completion end, and there is nothing to undo."
   (check-type string string)
   (%load input string)
   (setf (slot-value input 'browse) nil)
@@ -193,6 +209,108 @@ browsing and completion end."
 
 (defun %last-row (input)
   (1- (length (slot-value input 'lines))))
+
+;;; ------------------------------------------------------------------
+;;; Places, the selection, undo
+
+(defun %index (input row col)
+  "The character index of (ROW, COL) in the value."
+  (loop for line in (slot-value input 'lines)
+        repeat row
+        sum (1+ (length line)) into before
+        finally (return (+ before col))))
+
+(defun %nearest-boundary (line index)
+  "The cluster boundary of LINE nearest INDEX, of two the first."
+  (if (< 0 index (length line))
+      (let* ((before (%cluster-start line (1+ index)))
+             (after (if (= before index) index (%cluster-end line before))))
+        (if (<= (- index before) (- after index)) before after))
+      index))
+
+(defun %place (input index)
+  "The place (ROW . COL) nearest INDEX of the value where the cursor can stand."
+  (loop with last = (%last-row input)
+        for line in (slot-value input 'lines)
+        for row from 0
+        for rest = index then (- rest size)
+        for size = (1+ (length line))
+        when (< rest size)
+          return (cons row (%nearest-boundary line rest))
+        when (= row last)
+          return (cons row (length line))))
+
+(defun %range (input)
+  "(values r0 c0 r1 c1) of the selected text, in text order, or NIL."
+  (with-slots (anchor row col) input
+    (when anchor
+      (destructuring-bind (r . c) anchor
+        (cond ((or (< r row) (and (= r row) (< c col))) (values r c row col))
+              ((and (= r row) (= c col)) nil)
+              (t (values row col r c)))))))
+
+(defun text-input-selection (input)
+  "→ (values anchor caret): where the selection began and where the cursor is,
+as character indices of the value; a line end counts as one character. Equal
+when nothing is selected."
+  (with-slots (row col anchor) input
+    (let ((caret (%index input row col)))
+      (values (if anchor (%index input (car anchor) (cdr anchor)) caret)
+              caret))))
+
+(defun text-input-select (input anchor &optional (caret anchor))
+  "Select from ANCHOR to CARET, character indices of the value; the cursor
+stands at CARET. Only ANCHOR: nothing is selected. An index past the end is the
+end, one inside a cluster goes to the nearest boundary. → INPUT."
+  (check-type anchor (integer 0))
+  (check-type caret (integer 0))
+  (let ((from (%place input anchor))
+        (to (%place input caret)))
+    (%close-menu input)
+    (%move-to input (car to) (cdr to))
+    (setf (slot-value input 'anchor) (and (not (equal from to)) from)))
+  input)
+
+(defconstant +undo-steps+ 1000 "The most steps of undo kept.")
+
+(defun %snapshot (input)
+  (with-slots (lines row col anchor) input
+    (list lines row col anchor)))
+
+(defun %note-step (input)
+  "The buffer is about to be edited: a step to take back, unless the edit goes
+on with a run of typing."
+  (with-slots (steps undone typing typed row col) input
+    (unless (and typed (equal typing (cons row col)) (not (%range input)))
+      (push (%snapshot input) steps)
+      (when (> (length steps) +undo-steps+)
+        (setf steps (subseq steps 0 +undo-steps+))))
+    (setf undone '())))
+
+(defun %restore (input snapshot)
+  (with-slots (lines row col anchor typing browse) input
+    (setf (values lines row col anchor) (values-list snapshot)
+          typing nil browse nil))
+  (%close-menu input))
+
+(defun text-input-undo (input)
+  "Take the last edit back, with the cursor and the selection as they were
+before it. Characters typed one after another are one edit. → true when there
+was one."
+  (with-slots (steps undone) input
+    (when steps
+      (push (%snapshot input) undone)
+      (%restore input (pop steps))
+      t)))
+
+(defun text-input-redo (input)
+  "Do again what TEXT-INPUT-UNDO took back last; an edit in between ends that.
+→ true when there was something."
+  (with-slots (steps undone) input
+    (when undone
+      (push (%snapshot input) steps)
+      (%restore input (pop undone))
+      t)))
 
 (defun text-input-cursor-column (input)
   "The cursor's display column in its line, before wrapping (wide = 2,
@@ -218,8 +336,9 @@ combining = 0, a tab as drawn after the prompt)."
 
 (defun %edit (input r0 c0 r1 c1 new)
   "Replace the text from (R0, C0) to (R1, C1) with NEW (which may hold
-newlines); the cursor goes after NEW."
-  (with-slots (lines row col browse edited) input
+newlines); the cursor goes after NEW, nothing is selected."
+  (%note-step input)
+  (with-slots (lines row col browse edited typed anchor typing) input
     (let* ((before (subseq (nth r0 lines) 0 c0))
            (after (subseq (nth r1 lines) c1))
            (pieces (%split-lines new))
@@ -234,12 +353,17 @@ newlines); the cursor goes after NEW."
             row (+ r0 n -1)
             col (if (= n 1) (+ c0 (length last-piece)) (length last-piece))
             browse nil
+            anchor nil
+            typing (and typed (cons row col))
             edited t))))
 
 (defun %insert (input string)
-  (when (plusp (length string))
-    (multiple-value-bind (r c) (text-input-cursor input)
-      (%edit input r c r c string))))
+  "STRING in place of the selection, or at the cursor."
+  (multiple-value-bind (r0 c0 r1 c1) (%range input)
+    (cond (r0 (%edit input r0 c0 r1 c1 string))
+          ((plusp (length string))
+           (multiple-value-bind (r c) (text-input-cursor input)
+             (%edit input r c r c string))))))
 
 (defun %after-edit (input)
   "Completion after a message: one re-query while the menu is open, or one
@@ -251,7 +375,8 @@ query after typed text whose token starts with a trigger."
     (setf edited nil typed nil)))
 
 (defun text-input-insert (input string)
-  "Insert STRING at the cursor as a paste would. → INPUT."
+  "Insert STRING as a paste would: in place of the selection, or at the cursor;
+one step of undo. An empty STRING deletes the selection. → INPUT."
   (check-type string string)
   (setf (slot-value input 'edited) nil (slot-value input 'typed) nil)
   (%insert input (%clean-text string))
@@ -306,7 +431,14 @@ query after typed text whose token starts with a trigger."
 
 (defun %move-to (input r c)
   (when r
-    (setf (slot-value input 'row) r (slot-value input 'col) c)))
+    (setf (slot-value input 'row) r (slot-value input 'col) c))
+  (setf (slot-value input 'typing) nil))
+
+(defun %hold (input shift)
+  "Before a motion: with SHIFT the selection starts here unless there is one;
+without, there is none."
+  (with-slots (anchor row col) input
+    (setf anchor (and shift (or anchor (cons row col))))))
 
 (defun %delete-to (input r &optional c)
   "Delete between the cursor and (R, C), either side."
@@ -338,14 +470,19 @@ draft). → true when it acted."
                  (%load input (nth browse history)))
              t)))))
 
-(defun %vertical (input delta)
+(defun %vertical (input delta &optional shift)
+  (%hold input shift)
   (with-slots (row) input
     (let ((target (+ row delta)))
-      (if (<= 0 target (%last-row input))
-          (let ((column (text-input-cursor-column input)))
-            (%close-menu input)
-            (%move-to input target (%column-index input (%line input target) column)))
-          (%history-step input delta)))))
+      (cond ((<= 0 target (%last-row input))
+             (let ((column (text-input-cursor-column input)))
+               (%close-menu input)
+               (%move-to input target (%column-index input (%line input target) column))))
+            ;; a selection stays in the text: to its start or its end
+            (shift (if (minusp delta)
+                       (%move-to input 0 0)
+                       (%move-to input row (length (%line input)))))
+            (t (%history-step input delta))))))
 
 (defun %submit (input)
   (let ((value (text-input-value input)))
@@ -428,20 +565,35 @@ nothing. → the candidates, or NIL."
          (mods (tui:key-message-modifiers message))
          (ctrl (member :ctrl mods))
          (alt (member :alt mods))
+         (shift (member :shift mods))
          (plain (null (intersection mods '(:ctrl :alt :super))))
          (bare (null (intersection mods '(:ctrl :alt :shift :super))))
          (menu (slot-value input 'candidates)))
     (flet ((move (function)
              (%close-menu input)
+             (%hold input shift)
              (multiple-value-bind (r c) (funcall function input)
                (%move-to input r c))
+             nil)
+           (leave (edge function)
+             ;; without Shift a selection is left at its EDGE
+             (multiple-value-bind (r0 c0 r1 c1) (%range input)
+               (cond ((or shift (null r0)) function)
+                     ((eq edge :start) (lambda (in) (declare (ignore in)) (values r0 c0)))
+                     (t (lambda (in) (declare (ignore in)) (values r1 c1))))))
+           (kill (function)
+             ;; the selection, or what is between the cursor and FUNCTION's place
+             (if (%range input)
+                 (%insert input "")
+                 (multiple-value-call #'%delete-to input (funcall function input)))
              nil))
       (cond
         ((eq key :enter)
          (with-slots (row col) input
            (cond ((not bare) (%insert input (string #\Newline)) nil)
                  (menu (%accept input) nil)
-                 ((and (> col 0) (char= #\\ (char (%line input) (1- col))))
+                 ((and (> col 0) (char= #\\ (char (%line input) (1- col)))
+                       (not (%range input)))
                   (%edit input row (1- col) row col (string #\Newline))
                   nil)
                  ((string= "" (text-input-value input)) nil)
@@ -458,27 +610,26 @@ nothing. → the candidates, or NIL."
          (move #'%word-left-position))
         ((or (and (eq key :arrow-right) (or ctrl alt)) (and alt (eq key :f)))
          (move #'%word-right-position))
-        ((eq key :arrow-left) (move #'%prev-position))
-        ((eq key :arrow-right) (move #'%next-position))
+        ((eq key :arrow-left) (move (leave :start #'%prev-position)))
+        ((eq key :arrow-right) (move (leave :end #'%next-position)))
         ((or (eq key :home) (and ctrl (eq key :a)))
          (move (lambda (in) (values (slot-value in 'row) 0))))
         ((or (eq key :end) (and ctrl (eq key :e)))
          (move (lambda (in) (values (slot-value in 'row) (length (%line in))))))
-        ((eq key :arrow-up) (%vertical input -1) nil)
-        ((eq key :arrow-down) (%vertical input 1) nil)
-        ((or (eq key :backspace) (and ctrl (eq key :h)))
-         (multiple-value-call #'%delete-to input (%prev-position input)) nil)
-        ((eq key :delete)
-         (multiple-value-call #'%delete-to input (%next-position input)) nil)
+        ((eq key :arrow-up) (%vertical input -1 shift) nil)
+        ((eq key :arrow-down) (%vertical input 1 shift) nil)
+        ((or (eq key :backspace) (and ctrl (eq key :h))) (kill #'%prev-position))
+        ((eq key :delete) (kill #'%next-position))
         ((and ctrl (eq key :k))
-         (with-slots (row col) input
-           (if (< col (length (%line input)))
-               (%delete-to input row (length (%line input)))
-               (multiple-value-call #'%delete-to input (%next-position input))))
-         nil)
-        ((and ctrl (eq key :u)) (%delete-to input (slot-value input 'row) 0) nil)
-        ((and ctrl (eq key :w))
-         (multiple-value-call #'%delete-to input (%word-left-position input)) nil)
+         (kill (lambda (in)
+                 (with-slots (row col) in
+                   (if (< col (length (%line in)))
+                       (values row (length (%line in)))
+                       (%next-position in))))))
+        ((and ctrl (eq key :u)) (kill (lambda (in) (values (slot-value in 'row) 0))))
+        ((and ctrl (eq key :w)) (kill #'%word-left-position))
+        ((and ctrl (eq key :z)) (if shift (text-input-redo input) (text-input-undo input)) nil)
+        ((and ctrl (eq key :y)) (text-input-redo input) nil)
         ((and ctrl (eq key :g)) (make-edit-event :widget input :text (text-input-value input)))
         ((and plain (tui:key-message-text message))
          (let ((text (%clean-text (tui:key-message-text message))))
@@ -502,16 +653,31 @@ nothing. → the candidates, or NIL."
 ;;; ------------------------------------------------------------------
 ;;; View
 
-(defun %invert-cell (canvas x y)
-  "Add the inverse attribute to the cell at X, Y (and to a wide cell's spacer)."
+(defun %mark-cell (canvas x y &key (inverse t) underline)
+  "Add the INVERSE or the UNDERLINE attribute to the cell at X, Y (and to a wide
+cell's spacer)."
   (when (and (< -1 x (tui:canvas-cols canvas)) (< -1 y (tui:canvas-rows canvas)))
     (let* ((old (tui:canvas-cell canvas x y))
            (style (tp:copy-style (tp:cell-style old))))
-      (setf (tp:style-inverse style) t)
+      (when inverse (setf (tp:style-inverse style) t))
+      (when underline (setf (tp:style-underline style) :single))
       (setf (tui:canvas-cell canvas x y)
             (tp:make-cell :text (tp:cell-text old) :width (tp:cell-width old) :style style))
       (when (eq :wide (tp:cell-width old))
-        (%invert-cell canvas (1+ x) y)))))
+        (%mark-cell canvas (1+ x) y :inverse inverse :underline underline)))))
+
+(defun %draw-selection (input canvas range x y row)
+  "Invert what RANGE (as %RANGE gives it, a list) has of the visual ROW (line
+start end line-index), drawn at X, Y."
+  (destructuring-bind (line start end index) row
+    (destructuring-bind (r0 c0 r1 c1) range
+      (when (<= r0 index r1)
+        (let ((from (max start (if (= index r0) c0 0)))
+              (to (min end (if (= index r1) c1 (length line)))))
+          (when (< from to)
+            (loop for cell from (%line-cells input line start from)
+                    below (%line-cells input line start to)
+                  do (%mark-cell canvas (+ x cell) y))))))))
 
 (defun %clamp (value low high)
   (max low (min value high)))
@@ -543,7 +709,7 @@ nothing. → the candidates, or NIL."
               do (let ((ranges (%break-ranges line 0 (length line) tw :words nil :column pw
                                                                       :tab-width (widget-tab-width input))))
                    (loop for ((start . end) . more) on ranges
-                         do (push (list line start end) rows)
+                         do (push (list line start end li) rows)
                             (when (and (= li crow)
                                        (or (< ccol end) (and (null more) (= ccol end)))
                                        (<= start ccol))
@@ -551,7 +717,7 @@ nothing. → the candidates, or NIL."
                                        (<= tw (%line-cells input line start end)))
                                   ;; A full last row: the cursor goes on an extra row.
                                   (progn (incf count)
-                                         (push (list line end end) rows)
+                                         (push (list line end end li) rows)
                                          (setf cursor-row count cursor-x pw))
                                   (setf cursor-row count
                                         cursor-x (+ pw (%line-cells input line start ccol)))))
@@ -565,18 +731,23 @@ nothing. → the candidates, or NIL."
                     0))
              (r (- h k))
              (top (%clamp (- cursor-row r -1) 0 (max 0 (- n r))))
-             (shown (min r (- n top))))
+             (shown (min r (- n top)))
+             (range (and (widget-focused-p input) (%range input)
+                         (multiple-value-list (%range input)))))
         (when (zerop top)
           (tui:draw-text canvas 0 0 prompt))
         (loop for i from top below (+ top shown)
               for (line start end) = (aref rows i)
-              do (tui:draw-text canvas pw (- i top) (subseq line start end)))
+              do (tui:draw-text canvas pw (- i top) (subseq line start end))
+                 (when range
+                   (%draw-selection input canvas range pw (- i top) (aref rows i))))
         (let ((placeholder (text-input-placeholder input)))
           (when (and placeholder (zerop top)
                      (equal '("") (slot-value input 'lines)))
             (draw-runs canvas pw 0 (%faint-runs placeholder))))
         (when (and (widget-focused-p input) (<= top cursor-row) (< cursor-row (+ top r)))
-          (%invert-cell canvas cursor-x (- cursor-row top)))
+          ;; beside a selection the caret is underlined, so both ends can be told
+          (%mark-cell canvas cursor-x (- cursor-row top) :inverse (not range) :underline range))
         (when (plusp k)
           (let* ((index (slot-value input 'cindex))
                  (mtop (%clamp (- index k -1) 0 (- (length candidates) k))))
