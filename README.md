@@ -83,6 +83,13 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 
 ## Changes
 
+### 0.12.0
+
+- Backspace, Delete, the arrows, the word keys and the selection of `text-input` take a character of several code points as one: an emoji with a skin tone, a family, a flag, a letter with accents (#38). The cursor covers all of its cells. An edit that joins characters leaves the cursor after the joined one.
+- Wrapping and cutting (`wrap-runs`, `truncate-runs`, tables) keep such a character whole. Its width is still the sum of its parts, which is what `draw-text` draws and what a terminal without mode 2027 shows: 4 cells for a thumb with a skin tone.
+- **Load `tui-protocol/graphemes` for this**, or have `cl-stack-unicode` loaded already. It has no code, only the dependency: ICU is a package of 38 MB and took about 2 s of an 8 to 13 s load of the widgets (Windows, SBCL). Programs that show text only need not have it. Without a Unicode backend a character is a letter with its zero-width marks, as before.
+- Cost of a key: 0.03 ms in a line of 80 characters, 1.5 to 2.5 ms in one line of 10,000 (Chinese, emoji); nothing for text below U+0300.
+
 ### 0.11.0
 
 - An uncaught error is no longer lost with the alternate screen (#36). When the debugger is entered on the loop's thread, or `--disable-debugger` reports the error, `run-tui` gives the terminal back first. A restart that goes on with the program takes it again and draws the whole screen.

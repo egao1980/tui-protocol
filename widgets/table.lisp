@@ -245,9 +245,10 @@ columns. → TABLE."
 
 (defun %chop-cells (string width)
   "Pieces of STRING of at most WIDTH cells (rich.cells.chop_cells)."
-  (let ((pieces '()) (size 0) (offset 0) (i 0) (n (length string)))
+  (let* ((pieces '()) (size 0) (offset 0) (i 0) (n (length string))
+         (bounds (%bounds string)))
     (loop while (< i n)
-          do (let* ((e (%cluster-end string i n))
+          do (let* ((e (%cluster-end string i n bounds))
                     (w (tp:string-width string :start i :end e)))
                (when (> (+ size w) width)
                  (push (subseq string offset i) pieces)

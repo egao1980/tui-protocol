@@ -1,6 +1,7 @@
 (defpackage #:tui-protocol/widgets/tests
   (:use #:cl #:rove #:rove-fixtures)
   (:local-nicknames (#:tui #:tui-protocol) (#:tp #:terminal-protocol)
+                    (#:unicode #:unicode-protocol)
                     (#:w #:tui-protocol/widgets)))
 (in-package #:tui-protocol/widgets/tests)
 

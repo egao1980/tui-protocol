@@ -1,5 +1,5 @@
 (defsystem "tui-protocol"
-  :version "0.11.0"
+  :version "0.12.0"
   :description "CLOS terminal user interface protocol for cl-stack: init/update/view over a canvas of terminal-protocol cells, diff renderer, input decoder"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -39,7 +39,8 @@
   :description "Widgets for tui-protocol programs: multi-line text input, scrolling viewport, select list, confirm dialog, spinner, status line, styled text runs, progress bars (tqdm format), tables (rich.table layout)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("tui-protocol" "terminal-protocol" "bordeaux-threads")
+  :depends-on ("tui-protocol" "terminal-protocol" "bordeaux-threads"
+               (:version "unicode-protocol" "0.3.0"))
   :serial t
   :pathname "widgets"
   :components ((:file "package")
@@ -53,15 +54,25 @@
                (:file "table"))
   :in-order-to ((test-op (test-op "tui-protocol/widgets/tests"))))
 
+(defsystem "tui-protocol/graphemes"
+  ;; No code: with a Unicode backend loaded the widgets take an emoji of several
+  ;; code points as one character. A system of its own because of its size (ICU).
+  :version "0.12.0"
+  :description "tui-protocol/widgets with the Unicode backend that finds whole characters (grapheme clusters): for programs that edit text"
+  :author "Nikolai Matiushev"
+  :license "MIT"
+  :depends-on ("tui-protocol/widgets" (:version "cl-stack-unicode" "0.1.2")))
+
 (defsystem "tui-protocol/widgets/tests"
   ;; The widgets on a running terminal: tui-backend-terminal/widgets/tests.
-  :depends-on ("tui-protocol/widgets" "terminal-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
+  :depends-on ("tui-protocol/graphemes" "terminal-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests/widgets"
   :serial t
   :components ((:file "package")
                (:file "runs-test")
                (:file "program-test")
                (:file "text-input-test")
+               (:file "graphemes-test")
                (:file "viewport-test")
                (:file "choices-test")
                (:file "indicators-test")
