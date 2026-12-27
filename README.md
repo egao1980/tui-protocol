@@ -83,6 +83,10 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 
 ## Changes
 
+### 0.11.0
+
+- An uncaught error is no longer lost with the alternate screen (#36). When the debugger is entered on the loop's thread, or `--disable-debugger` reports the error, `run-tui` gives the terminal back first. A restart that goes on with the program takes it again and draws the whole screen.
+
 ### 0.10.0
 
 - `key-message-char`: the character the terminal named for a key, typed or not (#32). `Ctrl+é` (CSI-u or `modifyOtherKeys`) has the character `é` and no text: match shortcuts on it, never insert it. `NIL` for keys that are no character and for a legacy control byte, which has only its key.

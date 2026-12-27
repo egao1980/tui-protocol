@@ -297,6 +297,36 @@ background processes."
           (ok (equal '(:a) (handler-bind ((simple-error #'continue)) (run backend))))
           (ok (equal '(2 2) (list (starts backend) (stops backend)))))))))
 
+(defclass repairable (drawing) ((broken :initform t :accessor broken))
+  (:documentation "Its view fails until it is repaired."))
+
+(defmethod tui:tui-view :before ((p repairable) model canvas)
+  (declare (ignore model canvas))
+  (when (broken p)
+    (with-simple-restart (repair "Repair it.") (invoke-debugger (make-condition 'simple-error)))
+    (setf (broken p) nil)))
+
+;; What the debugger prints belongs on the main screen: an uncaught error under
+;; --disable-debugger is reported before anything unwinds.
+(deftest the-debugger-gets-the-terminal
+  (with-emulator (term 20 3)
+    (let* ((backend (make-instance 'counting-backend :term term :input (list "x")))
+           (during '())
+           (outer (lambda (condition hook)
+                    (declare (ignore condition hook))
+                    (push (list (stops backend) (tp:terminal-active-screen term)
+                                (tp:terminal-mode term :bracketed-paste))
+                          during)
+                    (setf (stopped backend) nil (started backend) nil)
+                    (invoke-restart 'repair)))
+           (model (let ((*debugger-hook* outer)
+                        #+sbcl (sb-ext:*invoke-debugger-hook* outer))
+                    (tui:run-tui (make-instance 'repairable) :backend backend))))
+      (ok (equal '((1 :primary nil)) during) "it is given back before the debugger comes")
+      (ok (equal '(2 2) (list (starts backend) (stops backend))) "a restart takes it again")
+      (ok (equal '(:x) model) "and the program goes on")
+      (ng (tp:terminal-mode term :bracketed-paste)))))
+
 (defclass write-counting-backend (scripted-backend)
   ((writes :initform 0 :accessor writes)))
 
