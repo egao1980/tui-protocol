@@ -22,7 +22,7 @@ Full-screen terminal programs for [cl-stack](https://github.com/egao1980/cl-stac
 | Canvas | `draw-text` handles wide characters, combining marks and clipping. Also `fill-rect`, `draw-box`, and `sub-canvas` (a clipped view). `text-width` says how many cells `draw-text` gives a string from a column. |
 | Control characters | Never reach the terminal. A tab erases up to the next tab stop (`make-canvas … :tab-width`, default 8). Every other C0 control, DEL and C1 control (ESC, CR, BS, NEL, CSI, …) shows as U+FFFD (`+control-replacement+`), so text can't inject escape sequences. The class → action table is the policy-protocol policy `*control-char-policy*`; `control-char-action`, `control-class-decision` explain it. |
 | `render-diff` / `render-full` | Canvas → VT bytes: only changed cells, minimal SGR and cursor moves, ECH for blank runs (spaces when inverse or underlined), OSC 8 links, optional DEC 2026 synchronized output |
-| `decode-input` | Terminal bytes → `key-message` / `mouse-message` / `paste-message` / `focus-message`. Covers legacy and xterm-modified keys, SS3, CSI-u, `modifyOtherKeys`, SGR and X10 mouse, and bracketed paste. Partial sequences are held across reads; `flush-input` releases a lone ESC. Bad UTF-8 becomes U+FFFD; no input ends the program. |
+| `decode-input` | Terminal bytes → `key-message` / `mouse-message` / `paste-message` / `focus-message`. Covers legacy and xterm-modified keys, SS3, CSI-u, `modifyOtherKeys`, SGR and X10 mouse, and bracketed paste. `key-message-char` names the character also when Ctrl keeps it from being text. Partial sequences are held across reads; `flush-input` releases a lone ESC. Bad UTF-8 becomes U+FFFD; no input ends the program. |
 | `run-tui` | The loop: read, decode, update, and a new frame after messages. Commands are `:quit`, `(tick s :id id)`, `(task fn)` (runs off-thread, and its result comes back as a message; an error in it ends the loop like one in `tui-update`), `(suspend fn)` (gives the terminal to `fn`, e.g. to run `$EDITOR`, then redraws) and `(batch …)`. `tui-send` works from any thread and calls `backend-wake`, so a backend that implements it handles the message at once. The terminal is restored even when `tui-update` signals, then `tui-end` tells the program why the loop ended. |
 | Logging | log-protocol: start, end, suspend and resume at `:debug`; a terminal reset that failed and an error in `tui-end` at `:error`. Never typed text. While a TUI runs, log to a file (`(stack-log:configure :file …)`): the default is standard error, which is the screen. |
 
@@ -82,6 +82,12 @@ Composable widgets for a coding-agent CLI. Each widget is its own model: `widget
 **Parity:** `tests/widgets/fixtures/gen_parity.py` records tqdm 4.70.1 and rich 15.0.0 output (`uv run --with tqdm==4.70.1 --with rich==15.0.0 python gen_parity.py`); the tests compare 492 `format_meter`, 14 `format_interval`, 36 `format_sizeof` and 107 table layouts, all equal.
 
 ## Changes
+
+### 0.10.0
+
+- `key-message-char`: the character the terminal named for a key, typed or not (#32). `Ctrl+é` (CSI-u or `modifyOtherKeys`) has the character `é` and no text: match shortcuts on it, never insert it. `NIL` for keys that are no character and for a legacy control byte, which has only its key.
+- A key that arrives in two parts is no longer split when the read between them is cut short by a wake or a due tick (#33). A lone ESC is the Escape key 50 ms after it arrived, also while messages keep coming.
+- When `backend-start` signals, `run-tui` writes nothing to the terminal and logs no error about its modes (#34). `backend-stop` is still called, for what the start had already set; if that fails too, it is logged and the caller gets the condition of the start.
 
 ### 0.9.0
 

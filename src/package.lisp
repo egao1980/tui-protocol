@@ -37,4 +37,4 @@
    #:tick #:batch #:task
    #:tui-backend #:*tui-backend*
    #:backend-start #:backend-stop #:backend-read #:backend-write #:backend-size
-   #:run-tui #:tui-send #:*tui* #:text-width #:tui-end #:backend-wake #:suspend #:tick-message-id))
+   #:run-tui #:tui-send #:*tui* #:text-width #:tui-end #:backend-wake #:suspend #:tick-message-id #:key-message-char))

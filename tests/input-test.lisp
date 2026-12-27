@@ -131,6 +131,26 @@
     (ok (null (csi "27;5;99999999999~")))
     (ok (equal '((:a "a")) (csi "97u")))))
 
+(deftest the-character-of-a-key
+  (flet ((key (&rest bytes)
+           (first (decode-all (coerce bytes '(vector (unsigned-byte 8))))))
+         (csi (string)
+           (first (decode-all (concatenate '(vector (unsigned-byte 8)) '(27 91)
+                                           (map 'list #'char-code string))))))
+    (testing "Ctrl and a character above ASCII: the character, and no typed text"
+      (dolist (m (list (csi "233;5u") (csi "27;5;233~")))
+        (ok (eql (code-char 233) (tui:key-message-char m)))
+        (ok (null (tui:key-message-text m)))
+        (ok (equal '(:ctrl) (tui:key-message-modifiers m)))))
+    (testing "a typed character"
+      (ok (eql #\a (tui:key-message-char (key 97))))
+      (ok (eql (code-char 233) (tui:key-message-char (key 195 169)))))
+    (testing "Alt and a character"
+      (ok (eql (code-char #x436) (tui:key-message-char (key 27 208 182)))))
+    (testing "keys that are no character, and a control byte, which does not say which"
+      (dolist (m (list (csi "A") (csi "13;5u") (key 13) (key 1)))
+        (ok (null (tui:key-message-char m)))))))
+
 (deftest flushed-bytes-are-plain-keys
   (ok (equal '((:bracket-left "[" :alt)) (keys-of 27 91)) "Alt+[")
   (ok (equal '((:o "O" :shift :alt)) (keys-of 27 79)) "Alt+O")

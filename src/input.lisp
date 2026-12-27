@@ -40,9 +40,10 @@
 (defun %char-key (char modifiers)
   (let ((entry (gethash char +char-keys+)))
     (if entry
-        (make-key-message :key (car entry) :text (string char)
+        (make-key-message :key (car entry) :text (string char) :char char
                           :modifiers (if (cdr entry) (adjoin :shift modifiers) modifiers))
-        (make-key-message :key :unidentified :text (string char) :modifiers modifiers))))
+        (make-key-message :key :unidentified :text (string char) :char char
+                          :modifiers modifiers))))
 
 (defun %control-key (byte)
   "C0 byte → key message (Ctrl+letter for the ones without a key of their own)."
@@ -255,6 +256,11 @@ timeout to release a lone ESC as the Escape key."
         (setf (fill-pointer buffer) 0)
         (loop for b across rest do (vector-push-extend b buffer))))
     (nreverse out)))
+
+(defun input-pending-p (decoder)
+  "True while DECODER holds the first part of a key, which FLUSH-INPUT releases."
+  (and (null (input-decoder-paste decoder))
+       (plusp (length (input-decoder-buffer decoder)))))
 
 (defun flush-input (decoder)
   "Release what DECODER holds as plain keys: a lone ESC is the Escape key, ESC and

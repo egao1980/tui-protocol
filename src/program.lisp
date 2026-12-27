@@ -108,7 +108,8 @@ waits for the read's timeout (at most 50 ms).")
 
 (defstruct (tui-run (:constructor %make-tui-run))
   program backend alt-screen mouse
-  (held nil)                            ; true while the backend has the terminal
+  ;; who has the terminal: :STARTING while BACKEND-START runs, T after it
+  (held nil :type (member nil :starting t))
   (model nil) (screen nil) (cols 80) (rows 24)
   (decoder (make-input-decoder))
   (input-time 0)                        ; internal real time of the last input
@@ -174,10 +175,18 @@ waits for the read's timeout (at most 50 ms).")
   "Longest read: a backend without BACKEND-WAKE sees sent messages this often,
 and a held ESC becomes the Escape key after it.")
 
+(defun %poll-rest (run)
+  "Seconds until a key that the decoder holds in part counts as complete."
+  (- +poll-seconds+ (/ (- (get-internal-real-time) (tui-run-input-time run))
+                       internal-time-units-per-second)))
+
 (defun %next-timeout (run)
-  "Seconds to the next tick, at most +POLL-SECONDS+."
+  "Seconds to the next tick or to the end of the wait for the rest of a key, at
+most +POLL-SECONDS+."
   (loop with now = (get-internal-real-time)
-        with timeout = +poll-seconds+
+        with timeout = (if (input-pending-p (tui-run-decoder run))
+                           (max 0 (%poll-rest run))
+                           +poll-seconds+)
         for (due) in (tui-run-timers run)
         do (setf timeout (min timeout (max 0 (/ (- due now) internal-time-units-per-second))))
         finally (return timeout)))
@@ -185,28 +194,39 @@ and a held ESC becomes the Escape key after it.")
 (defun %take-terminal (run)
   (let ((alt-screen (tui-run-alt-screen run)) (mouse (tui-run-mouse run))
         (backend (tui-run-backend run)))
-    (setf (tui-run-held run) t)
+    (setf (tui-run-held run) :starting)
     (multiple-value-bind (cols rows) (backend-start backend :alt-screen alt-screen :mouse mouse)
-      (setf (tui-run-cols run) cols (tui-run-rows run) rows
+      (setf (tui-run-held run) t
+            (tui-run-cols run) cols (tui-run-rows run) rows
             (tui-run-screen run) nil (tui-run-decoder run) (make-input-decoder)))
     (backend-write backend (encoding:encode-utf-8 (%setup-sequence alt-screen mouse)))))
 
 (defun %give-terminal-back (run)
-  (when (shiftf (tui-run-held run) nil)
-    ;; May run while an error unwinds: a failing write must not replace that
-    ;; error, and the backend must still be stopped.
-    (let ((trouble (handler-case
-                       (progn
-                         (backend-write (tui-run-backend run)
-                                        (encoding:encode-utf-8
-                                         (%teardown-sequence (tui-run-alt-screen run)
-                                                             (tui-run-mouse run))))
-                         nil)
-                     (error (c) c))))
-      (backend-stop (tui-run-backend run))
-      (when trouble
-        (log:log-error "The terminal may keep the modes of the TUI: resetting them failed"
-                       :error (princ-to-string trouble))))))
+  ;; May run while an error unwinds: a failing write must not replace that
+  ;; error, and the backend must still be stopped.
+  (let ((backend (tui-run-backend run)))
+    (ecase (shiftf (tui-run-held run) nil)
+      ((nil))
+      ;; The start failed, maybe halfway: the backend resets what it had set. No
+      ;; mode was written, and the caller is to get the condition of the start.
+      (:starting
+       (handler-case (backend-stop backend)
+         (error (c)
+           (log:log-error "The terminal may keep what a failed start had set: resetting it failed"
+                          :error (princ-to-string c)))))
+      ((t)
+       (let ((trouble (handler-case
+                          (progn
+                            (backend-write backend
+                                           (encoding:encode-utf-8
+                                            (%teardown-sequence (tui-run-alt-screen run)
+                                                                (tui-run-mouse run))))
+                            nil)
+                        (error (c) c))))
+         (backend-stop backend)
+         (when trouble
+           (log:log-error "The terminal may keep the modes of the TUI: resetting them failed"
+                          :error (princ-to-string trouble))))))))
 
 (defun %suspend (run function)
   "Run a SUSPEND command."
@@ -237,18 +257,14 @@ sent), two lists of messages."
   (let ((input (backend-read (tui-run-backend run) :timeout (%next-timeout run)))
         (sent (bt2:with-lock-held ((tui-run-lock run))
                 (shiftf (tui-run-queue run) '())))
-        (decoder (tui-run-decoder run))
-        (now (get-internal-real-time)))
+        (decoder (tui-run-decoder run)))
     (values (cond ((null input) (setf (tui-run-quit run) :input-end) '())
                   ((plusp (length input))
-                   (setf (tui-run-input-time run) now)
+                   (setf (tui-run-input-time run) (get-internal-real-time))
                    (decode-input decoder input))
-                  ;; A read cut short by a wake is no timeout: the rest of a
-                  ;; key may still come.
-                  ((or (null sent)
-                       (>= (- now (tui-run-input-time run))
-                           (* +poll-seconds+ internal-time-units-per-second)))
-                   (flush-input decoder)))
+                  ;; An empty read is no timeout by itself: a wake or a due
+                  ;; tick cuts it short, and the rest of a key may still come.
+                  ((<= (%poll-rest run) 0) (flush-input decoder)))
             sent)))
 
 (defun %next-messages (run)

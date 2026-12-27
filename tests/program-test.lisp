@@ -197,6 +197,37 @@
       (testing "the default does nothing"
         (ok (null (tui:backend-wake (make-instance 'tui:tui-backend))))))))
 
+(defun spin (seconds)
+  "Pass SECONDS. A SLEEP may last much longer: macOS coalesces the timers of
+background processes."
+  (loop with end = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
+        while (< (get-internal-real-time) end)))
+
+(deftest a-held-escape-waits-for-its-rest
+  (with-emulator (term 20 4)
+    (flet ((run (&rest input)
+             (let ((backend (make-instance 'waiting-backend :term term :input input)))
+               (values (tui:run-tui (make-instance 'listening :commands '())
+                                    :backend backend :alt-screen nil)
+                       (reverse (timeouts backend)))))
+           (send (message &optional (seconds 0))
+             (lambda () (spin seconds) (tui:tui-send message) ""))
+           (nothing (seconds) (lambda () (spin seconds) "")))
+      (testing "an empty read that came at once is no timeout"
+        (ok (equal '(:stop :arrow-up)
+                   (run (string #\Esc) (nothing 0) "[A" (send :stop)))))
+      (testing "a lone one is Escape once the poll time is over"
+        (multiple-value-bind (messages timeouts)
+            (run (string #\Esc) (nothing 1/200) (nothing 1/20) (send :stop))
+          (ok (equal '(:stop :escape) messages))
+          (ok (<= 0 (third timeouts) 0.046) "the second read waits for the rest of the time only")))
+      (testing "messages that keep coming do not hold it back"
+        (let ((messages (reverse (apply #'run (string #\Esc)
+                                        (append (loop repeat 20 collect (send :news 1/100))
+                                                (list (send :stop)))))))
+          (ok (member :escape messages))
+          (ok (<= (position :escape messages) 5) "after 50 ms, at least 10 ms a message"))))))
+
 (defclass drawing (listening) ()
   (:documentation "Draws the number of messages on every row."))
 
@@ -323,3 +354,35 @@
           (ok (search "broken pipe" (prin1-to-string records)) "the teardown failed"))
         (let ((records (records-of :info 'bad-ending 'scripted-backend "x")))
           (ok (equal '(:error) (mapcar #'first records)) "an error in TUI-END after an error"))))))
+
+(define-condition start-trouble (error) ())
+
+(defclass unstartable-backend (scripted-backend)
+  ((stop-fails :initarg :stop-fails :initform nil :reader stop-fails))
+  (:documentation "Its start fails halfway: something is set, and nothing can be written."))
+(defmethod tui:backend-start :after ((b unstartable-backend) &key alt-screen mouse)
+  (declare (ignore alt-screen mouse))
+  (error 'start-trouble))
+(defmethod tui:backend-write ((b unstartable-backend) octets)
+  (declare (ignore octets))
+  (error "write on a backend that is not started"))
+(defmethod tui:backend-stop :after ((b unstartable-backend))
+  (when (stop-fails b) (error "stop failed")))
+
+(deftest a-start-that-fails
+  (with-emulator (term 20 3)
+    (flet ((records-of (backend)
+             (let* ((log (make-instance 'recording-log))
+                    (stack-log:*log-backend* log) (stack-log:*log-level* :info)
+                    (stack-log:*log-async* nil) (stack-log:*log-filters* nil))
+               (ok (signals (tui:run-tui (make-instance 'ending :backend backend) :backend backend)
+                            'start-trouble)
+                   "the caller gets the condition of the start")
+               (reverse (records log)))))
+      (let ((backend (make-instance 'unstartable-backend :term term)))
+        (ok (null (records-of backend)) "no word of modes that were never set")
+        (ok (stopped backend) "what the start had set is given back"))
+      (testing "giving it back fails too"
+        (let ((records (records-of (make-instance 'unstartable-backend :term term :stop-fails t))))
+          (ok (equal '(:error) (mapcar #'first records)))
+          (ok (search "stop failed" (prin1-to-string records))))))))
