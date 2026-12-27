@@ -1,5 +1,5 @@
 (defsystem "tui-protocol"
-  :version "0.10.0"
+  :version "0.11.0"
   :description "CLOS terminal user interface protocol for cl-stack: init/update/view over a canvas of terminal-protocol cells, diff renderer, input decoder"
   :author "Nikolai Matiushev"
   :license "MIT"

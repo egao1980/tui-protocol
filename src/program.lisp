@@ -228,28 +228,54 @@ most +POLL-SECONDS+."
            (log:log-error "The terminal may keep the modes of the TUI: resetting them failed"
                           :error (princ-to-string trouble))))))))
 
+(defun %take-terminal-again (run)
+  "Take the terminal back; a size that changed meanwhile is a message."
+  (let ((cols (tui-run-cols run)) (rows (tui-run-rows run)))
+    (%take-terminal run)
+    (log:debug "TUI resumed")
+    (unless (and (= cols (tui-run-cols run)) (= rows (tui-run-rows run)))
+      (setf (tui-run-inbox run)
+            (append (tui-run-inbox run)
+                    (list (make-resize-message :cols (tui-run-cols run)
+                                               :rows (tui-run-rows run))))))))
+
 (defun %suspend (run function)
   "Run a SUSPEND command."
   (%give-terminal-back run)
   (log:debug "TUI suspended")
   (let ((message (with-simple-restart (continue "Go back to the program.")
-                   (funcall function)))
-        (cols (tui-run-cols run)) (rows (tui-run-rows run)))
-    (%take-terminal run)
-    (log:debug "TUI resumed")
-    (setf (tui-run-inbox run)
-          (append (tui-run-inbox run)
-                  (unless (and (= cols (tui-run-cols run)) (= rows (tui-run-rows run)))
-                    (list (make-resize-message :cols (tui-run-cols run)
-                                               :rows (tui-run-rows run))))
-                  (when message (list message))))))
+                   (funcall function))))
+    (%take-terminal-again run)
+    (when message
+      (setf (tui-run-inbox run) (append (tui-run-inbox run) (list message))))))
+
+(defun %call-without-terminal-in-debugger (run function)
+  "Call FUNCTION. The debugger, or what stands in for it (the report of
+--disable-debugger), comes before anything unwinds: the terminal is given back
+first, else what it prints is lost with the alternate screen. A restart that goes
+on with the program ends in %DRAW, which takes the terminal again."
+  ;; SBCL asks its own hook first, and that one does not return when the debugger
+  ;; is disabled
+  (let* ((outer #+sbcl sb-ext:*invoke-debugger-hook* #-sbcl *debugger-hook*)
+         (hook (lambda (condition self)
+                 (declare (ignore self))
+                 (%give-terminal-back run)
+                 (setf (tui-run-screen run) nil)
+                 (when outer (funcall outer condition outer)))))
+    (let (#+sbcl (sb-ext:*invoke-debugger-hook* hook)
+          #-sbcl (*debugger-hook* hook))
+      (funcall function))))
 
 (defun %draw (run synchronized)
   (let ((canvas (make-canvas (tui-run-cols run) (tui-run-rows run))))
     (tui-view (tui-run-program run) (tui-run-model run) canvas)
-    (backend-write (tui-run-backend run)
-                   (render-diff (tui-run-screen run) canvas :synchronized synchronized))
-    (setf (tui-run-screen run) canvas)))
+    (cond ((tui-run-held run)
+           (backend-write (tui-run-backend run)
+                          (render-diff (tui-run-screen run) canvas :synchronized synchronized))
+           (setf (tui-run-screen run) canvas))
+          (t                            ; a debugger had the terminal
+           (%take-terminal-again run)
+           (%draw run synchronized)))))
 
 (defun %read-messages (run)
   "Wait for input, a wake or the next tick. → (values key-and-other-input
@@ -292,32 +318,35 @@ sent), two lists of messages."
   "Run PROGRAM on BACKEND until a command returns :QUIT or input ends. A frame is
 drawn at the start and after messages were handled: a model that changes on its
 own needs a TICK, or a TUI-SEND from the thread that changes it. However the loop
-exits, the terminal is restored and TUI-END is called. → the final model."
+exits, the terminal is restored and TUI-END is called. It is given back too while
+the debugger is entered. → the final model."
   (unless backend (error 'tui-backend-error :cause "*TUI-BACKEND* is NIL"))
   (let* ((run (%make-tui-run :program program :backend backend
                              :alt-screen alt-screen :mouse mouse))
          (*tui* run)
          (begun nil) (reason :error))
-    (unwind-protect
-         (progn
-           (%take-terminal run)
-           (setf begun t)
-           (log:debug "TUI started" :program (type-of program) :backend (type-of backend)
-                                    :cols (tui-run-cols run) :rows (tui-run-rows run)
-                                    :alt-screen alt-screen :mouse mouse)
-           (multiple-value-bind (model command) (tui-init program)
-             (setf (tui-run-model run) model)
-             (%run-command run command))
-           (loop
-             (let ((news (tui-run-inbox run)))
-               (loop while (tui-run-inbox run)
-                     do (%handle-message run (pop (tui-run-inbox run))))
-               ;; no screen: the first frame, or the terminal was away or resized
-               (when (or news (null (tui-run-screen run)))
-                 (%draw run synchronized)))
-             (when (tui-run-quit run)
-               (setf reason (tui-run-quit run))
-               (return (tui-run-model run)))
-             (setf (tui-run-inbox run) (%next-messages run))))
-      (unwind-protect (%give-terminal-back run)
-        (when begun (%end-program run reason))))))
+    (flet ((run-program ()
+             (%take-terminal run)
+             (setf begun t)
+             (log:debug "TUI started" :program (type-of program) :backend (type-of backend)
+                                      :cols (tui-run-cols run) :rows (tui-run-rows run)
+                                      :alt-screen alt-screen :mouse mouse)
+             (multiple-value-bind (model command) (tui-init program)
+               (setf (tui-run-model run) model)
+               (%run-command run command))
+             (loop
+               (let ((news (tui-run-inbox run)))
+                 (loop while (tui-run-inbox run)
+                       do (%handle-message run (pop (tui-run-inbox run))))
+                 ;; no screen: the first frame, or the terminal was away or resized
+                 (when (or news (null (tui-run-screen run)))
+                   (%draw run synchronized)))
+               (when (tui-run-quit run)
+                 (setf reason (tui-run-quit run))
+                 (return (tui-run-model run)))
+               ;; the drawing may have found a new size
+               (unless (tui-run-inbox run)
+                 (setf (tui-run-inbox run) (%next-messages run))))))
+      (unwind-protect (%call-without-terminal-in-debugger run #'run-program)
+        (unwind-protect (%give-terminal-back run)
+          (when begun (%end-program run reason)))))))
